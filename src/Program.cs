@@ -1,0 +1,513 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace PiggyBar
+{
+    internal static class Program
+    {
+        private const string MutexName = @"Local\PiggyBar_SingleInstance_v1";
+        private const string HostTitle = "PiggyBar_HiddenHost_Window";
+        private const string OpenTaskbarTabMsgName = "PiggyBar_OpenTaskbarTab_v1";
+        private const string QuitMsgName = "PiggyBar_Quit_v1";
+        private const int WM_CLOSE = 0x0010;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindowW(string cls, string title);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessageW(IntPtr hWnd, int msg, IntPtr wp, IntPtr lp);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterWindowMessageW(string lpString);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
+
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            try { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); } catch { }
+
+            uint wmOpenTaskbarTab = RegisterWindowMessageW(OpenTaskbarTabMsgName);
+            uint wmQuit = RegisterWindowMessageW(QuitMsgName);
+
+            bool openFlyoutOnStart = false;
+            int startTab = 0;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--quit", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(args[i], "/quit", StringComparison.OrdinalIgnoreCase))
+                {
+                    IntPtr existing = FindWindowW(null, HostTitle);
+                    if (existing != IntPtr.Zero)
+                    {
+                        if (wmQuit != 0) PostMessageW(existing, (int)wmQuit, IntPtr.Zero, IntPtr.Zero);
+                        PostMessageW(existing, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    }
+                    return;
+                }
+                if (string.Equals(args[i], "--taskbar", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(args[i], "--workshop", StringComparison.OrdinalIgnoreCase))
+                {
+                    openFlyoutOnStart = true;
+                    startTab = 1;
+                }
+                else if (string.Equals(args[i], "--studio", StringComparison.OrdinalIgnoreCase))
+                {
+                    openFlyoutOnStart = true;
+                    startTab = 0;
+                }
+            }
+
+            bool createdNew;
+            using (Mutex mutex = new Mutex(true, MutexName, out createdNew))
+            {
+                if (!createdNew)
+                {
+                    if (openFlyoutOnStart && wmOpenTaskbarTab != 0)
+                    {
+                        IntPtr existing = FindWindowW(null, HostTitle);
+                        if (existing != IntPtr.Zero)
+                        {
+                            PostMessageW(existing, (int)wmOpenTaskbarTab, new IntPtr(startTab), IntPtr.Zero);
+                        }
+                    }
+                    return;
+                }
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (PiggyBarHost host = new PiggyBarHost(wmOpenTaskbarTab, wmQuit, openFlyoutOnStart, startTab))
+                {
+                    Application.Run(host);
+                }
+            }
+        }
+
+        private sealed class PiggyBarHost : Form
+        {
+            private readonly uint _wmTaskbarCreated;
+            private readonly uint _wmOpenFlyout;
+            private readonly uint _wmQuit;
+            private readonly bool _openFlyoutOnStart;
+            private readonly int _startTab;
+            private readonly AppSettings _settings;
+            private readonly TelemetryService _telemetry;
+            private readonly TaskbarWidget _widget;
+            private readonly FlyoutStudio _flyout;
+            private readonly NotifyIcon _trayIcon;
+            private ContextMenuStrip _menu;
+            private string _menuLang = "";
+            private readonly System.Windows.Forms.Timer _animTimer;
+            private readonly System.Windows.Forms.Timer _guardTimer;
+
+            private int _animTick = 0;
+            private int _petTicksRemaining = 0;
+            private int _petPhase = 0;
+            private Icon _currentIcon;
+
+            public PiggyBarHost(uint wmOpenFlyout, uint wmQuit, bool openFlyoutOnStart, int startTab)
+            {
+                Text = HostTitle;
+                ShowInTaskbar = false;
+                FormBorderStyle = FormBorderStyle.FixedToolWindow;
+                WindowState = FormWindowState.Minimized;
+                Opacity = 0;
+                Size = new Size(1, 1);
+
+                _wmTaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
+                _wmOpenFlyout = wmOpenFlyout;
+                _wmQuit = wmQuit;
+                _openFlyoutOnStart = openFlyoutOnStart;
+                _startTab = startTab;
+                _settings = AppSettings.Load();
+                _telemetry = new TelemetryService();
+                _widget = new TaskbarWidget();
+
+                string exePath = Application.ExecutablePath;
+                _flyout = new FlyoutStudio(_settings, _telemetry, exePath, OnSettingsChanged, PetThePig, Close);
+
+                _menu = BuildContextMenu();
+                _currentIcon = PixelPigs.CreateTrayIcon(_settings.Pig);
+                _trayIcon = new NotifyIcon();
+                _trayIcon.Icon = _currentIcon;
+                _trayIcon.Text = "PiggyBar";
+                _trayIcon.Visible = true;
+                _trayIcon.ContextMenuStrip = _menu;
+                _trayIcon.MouseClick += delegate(object s, MouseEventArgs e)
+                {
+                    if (e.Button == MouseButtons.Left) ToggleFlyout(-1);
+                };
+
+                _widget.PigClicked += PetThePig;
+                _widget.MetricsClicked += delegate { ToggleFlyout(-1); };
+                _widget.VolumeClicked += ToggleVolumeMute;
+                _widget.VolumeScrolled += AdjustVolume;
+                _widget.TrayOverflowClicked += SystemAudioPower.OpenTrayOverflow;
+                _widget.NetworkClicked += SystemAudioPower.OpenQuickSettings;
+                _widget.LanguageClicked += SystemAudioPower.SwitchKeyboardLayout;
+                _widget.ClockClicked += SystemAudioPower.OpenNotificationsCalendar;
+                _widget.MiddleClicked += CycleStyle;
+                _widget.RightClicked += delegate(Point pt)
+                {
+                    RefreshContextMenuChecks();
+                    _menu.Show(pt);
+                };
+
+                SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+
+                _animTimer = new System.Windows.Forms.Timer();
+                _animTimer.Interval = 150;
+                _animTimer.Tick += OnAnimTick;
+
+                _guardTimer = new System.Windows.Forms.Timer();
+                _guardTimer.Interval = 1000;
+                _guardTimer.Tick += OnGuardTick;
+
+                Load += delegate
+                {
+                    Hide();
+                    _widget.Attach();
+                    RenderFrame();
+                    _animTimer.Start();
+                    _guardTimer.Start();
+                    if (_openFlyoutOnStart)
+                    {
+                        OpenFlyoutTab(_startTab);
+                    }
+                };
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (_wmTaskbarCreated != 0 && (uint)m.Msg == _wmTaskbarCreated)
+                {
+                    _widget.Attach();
+                    RenderFrame();
+                }
+                else if (_wmOpenFlyout != 0 && (uint)m.Msg == _wmOpenFlyout)
+                {
+                    OpenFlyoutTab(m.WParam.ToInt32());
+                }
+                else if (m.Msg == WM_CLOSE || (_wmQuit != 0 && (uint)m.Msg == _wmQuit))
+                {
+                    Application.ExitThread();
+                    return;
+                }
+                base.WndProc(ref m);
+            }
+
+            private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+            {
+                if (e.Category == UserPreferenceCategory.General)
+                {
+                    _widget.RefreshTheme();
+                    RenderFrame();
+                }
+            }
+
+            private void OnSettingsChanged()
+            {
+                UpdateTrayIcon();
+                if (!string.Equals(_menuLang, _settings.Language, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (IsHandleCreated)
+                    {
+                        try { BeginInvoke(new Action(RebuildContextMenu)); } catch { RebuildContextMenu(); }
+                    }
+                    else
+                    {
+                        RebuildContextMenu();
+                    }
+                }
+                RenderFrame();
+            }
+
+            private void RebuildContextMenu()
+            {
+                ContextMenuStrip oldMenu = _menu;
+                _menu = BuildContextMenu();
+                _trayIcon.ContextMenuStrip = _menu;
+                if (oldMenu != null)
+                {
+                    try { oldMenu.Dispose(); } catch { }
+                }
+            }
+
+            private void UpdateTrayIcon()
+            {
+                try
+                {
+                    Icon next = PixelPigs.CreateTrayIcon(_settings.Pig);
+                    _trayIcon.Icon = next;
+                    if (_currentIcon != null) _currentIcon.Dispose();
+                    _currentIcon = next;
+                }
+                catch { }
+            }
+
+            private void PetThePig()
+            {
+                _petTicksRemaining = 28;
+                _petPhase = 0;
+                _settings.OinkCount++;
+                _settings.Save();
+                RenderFrame();
+            }
+
+            private void ToggleVolumeMute()
+            {
+                _telemetry.ToggleMute();
+                RenderFrame();
+            }
+
+            private void AdjustVolume(int delta)
+            {
+                _telemetry.AdjustVolume(delta);
+                RenderFrame();
+            }
+
+            private void CycleStyle()
+            {
+                _settings.Style = (BarStyle)(((int)_settings.Style + 1) % AppSettings.StyleCount);
+                _settings.Save();
+                RenderFrame();
+            }
+
+            private void OpenFlyoutTab(int tab)
+            {
+                _flyout.ShowAbove(_widget.GetScreenBounds(), tab);
+                RenderFrame();
+            }
+
+            private void ToggleFlyout(int tab)
+            {
+                if (_flyout.Visible)
+                {
+                    _flyout.Hide();
+                    return;
+                }
+                if (_flyout.RecentlyClosed()) return;
+                _flyout.ShowAbove(_widget.GetScreenBounds(), tab);
+                RenderFrame();
+            }
+
+            private void OnAnimTick(object sender, EventArgs e)
+            {
+                _animTick++;
+                if (_petTicksRemaining > 0)
+                {
+                    _petTicksRemaining--;
+                    _petPhase++;
+                }
+                RenderFrame();
+            }
+
+            private void OnGuardTick(object sender, EventArgs e)
+            {
+                if (!_widget.IsAlive)
+                {
+                    _widget.Attach();
+                }
+                else
+                {
+                    _widget.Reposition(_settings.TaskbarOffset);
+                }
+
+                TelemetrySnapshot snap = _telemetry.GetSnapshot();
+                PigMood mood = PixelPigs.ComputeMood(snap.CpuPct, snap.GpuPct, _petTicksRemaining > 0);
+                int targetMs = mood == PigMood.Turbo ? 95
+                    : (mood == PigMood.Sprint || mood == PigMood.Happy ? 120
+                    : (mood == PigMood.Trot ? 160 : 210));
+                if (_animTimer.Interval != targetMs) _animTimer.Interval = targetMs;
+
+                string tip;
+                if (snap.CpuTempC > 0f || snap.GpuTempC > 0f)
+                {
+                    tip = string.Format("PiggyBar | CPU {0:0}% {1:0}° | GPU {2:0}% {3:0}° | RAM {4:0}%",
+                        snap.CpuPct, snap.CpuTempC > 0f ? snap.CpuTempC : 0f,
+                        snap.GpuPct, snap.GpuTempC > 0f ? snap.GpuTempC : 0f,
+                        snap.RamPct);
+                }
+                else
+                {
+                    tip = string.Format("PiggyBar | CPU {0:0}% RAM {1:0}% GPU {2:0}%", snap.CpuPct, snap.RamPct, snap.GpuPct);
+                }
+                if (tip.Length > 63) tip = tip.Substring(0, 63);
+                _trayIcon.Text = tip;
+            }
+
+            private void RenderFrame()
+            {
+                TelemetrySnapshot snap = _telemetry.GetSnapshot();
+                bool petted = _petTicksRemaining > 0;
+                _widget.RenderAndPosition(_settings, snap, _animTick, petted, _petPhase);
+                _flyout.UpdateState(snap, _animTick, petted, _petPhase);
+            }
+
+            private ContextMenuStrip BuildContextMenu()
+            {
+                LangPack lp = Localization.Get(_settings.Language);
+                _menuLang = lp.Code;
+                bool ru = lp.Code == "ru" || lp.Code == "be" || lp.Code == "uk";
+                ContextMenuStrip cm = new ContextMenuStrip();
+
+                ToolStripMenuItem studioItem = new ToolStripMenuItem(lp.MenuOpenStudio, null, delegate { OpenFlyoutTab(0); });
+                studioItem.Font = new Font(studioItem.Font, FontStyle.Bold);
+                cm.Items.Add(studioItem);
+                cm.Items.Add(ru ? "Панель Win11 и модули (Пуск / Поиск)" : "Win11 Taskbar & Modules (Start / Search)", null, delegate { OpenFlyoutTab(1); });
+                cm.Items.Add(lp.MenuPetCompanion, null, delegate { PetThePig(); });
+                cm.Items.Add(lp.MenuRefreshDevices, null, delegate { _telemetry.RequestDevicesRefresh(); });
+                ToolStripMenuItem nyItem = new ToolStripMenuItem(lp.MenuNewYear, null, delegate
+                {
+                    _settings.NewYearMode = !_settings.NewYearMode;
+                    _settings.Save();
+                    RenderFrame();
+                });
+                nyItem.Tag = "opt_newyear";
+                cm.Items.Add(nyItem);
+                cm.Items.Add(new ToolStripSeparator());
+
+                ToolStripMenuItem langMenu = new ToolStripMenuItem(lp.MenuLanguage);
+                for (int i = 0; i < Localization.All.Length; i++)
+                {
+                    LangPack langItem = Localization.All[i];
+                    ToolStripMenuItem it = new ToolStripMenuItem(langItem.NativeName + " (" + langItem.ShortBadge + ")", null, delegate
+                    {
+                        _settings.Language = langItem.Code;
+                        _settings.Save();
+                        OnSettingsChanged();
+                    });
+                    it.Tag = "lang_" + langItem.Code;
+                    langMenu.DropDownItems.Add(it);
+                }
+                cm.Items.Add(langMenu);
+
+                ToolStripMenuItem styleMenu = new ToolStripMenuItem(lp.MenuStyle);
+                for (int i = 0; i < AppSettings.StyleCount; i++)
+                {
+                    int idx = i;
+                    ToolStripMenuItem it = new ToolStripMenuItem(lp.StyleMenu[i], null, delegate
+                    {
+                        _settings.Style = (BarStyle)idx;
+                        _settings.Save();
+                        RenderFrame();
+                    });
+                    it.Tag = "style_" + idx;
+                    styleMenu.DropDownItems.Add(it);
+                }
+                cm.Items.Add(styleMenu);
+
+                ToolStripMenuItem themeMenu = new ToolStripMenuItem(lp.MenuTheme);
+                for (int i = 0; i < Themes.ThemeCount; i++)
+                {
+                    int idx = i;
+                    ToolStripMenuItem it = new ToolStripMenuItem(lp.ThemeNames[i], null, delegate
+                    {
+                        _settings.Theme = (ColorTheme)idx;
+                        _settings.Save();
+                        RenderFrame();
+                    });
+                    it.Tag = "theme_" + idx;
+                    themeMenu.DropDownItems.Add(it);
+                }
+                cm.Items.Add(themeMenu);
+
+                ToolStripMenuItem pigMenu = new ToolStripMenuItem(lp.MenuPetCrew);
+                for (int i = 0; i < PixelPigs.PetCount; i++)
+                {
+                    int idx = i;
+                    ToolStripMenuItem it = new ToolStripMenuItem(lp.PetMenu[i], null, delegate
+                    {
+                        _settings.Pig = (PigCharacter)idx;
+                        _settings.Save();
+                        OnSettingsChanged();
+                    });
+                    it.Tag = "pig_" + idx;
+                    pigMenu.DropDownItems.Add(it);
+                }
+                cm.Items.Add(pigMenu);
+
+                cm.Items.Add(new ToolStripSeparator());
+                ToolStripMenuItem fullTrayItem = new ToolStripMenuItem(lp.MenuUnifiedTray, null, delegate
+                {
+                    _settings.FullTrayMode = !_settings.FullTrayMode;
+                    _settings.Save();
+                    RenderFrame();
+                });
+                fullTrayItem.Tag = "opt_fulltray";
+                cm.Items.Add(fullTrayItem);
+                cm.Items.Add(lp.MenuQuickSettings, null, delegate { SystemAudioPower.OpenQuickSettings(); });
+                cm.Items.Add(lp.MenuHiddenTray, null, delegate { SystemAudioPower.OpenTrayOverflow(); });
+                cm.Items.Add(lp.MenuTaskMgr, null, delegate { try { Process.Start("taskmgr.exe"); } catch { } });
+                cm.Items.Add(lp.MenuQuit, null, delegate { Close(); });
+
+                cm.Opening += delegate { RefreshContextMenuChecks(); };
+                return cm;
+            }
+
+            private void RefreshContextMenuChecks()
+            {
+                for (int i = 0; i < _menu.Items.Count; i++)
+                {
+                    ToolStripMenuItem parent = _menu.Items[i] as ToolStripMenuItem;
+                    if (parent == null) continue;
+                    if (parent.Tag != null && parent.Tag.ToString() == "opt_fulltray")
+                    {
+                        parent.Checked = _settings.FullTrayMode;
+                        continue;
+                    }
+                    if (parent.Tag != null && parent.Tag.ToString() == "opt_newyear")
+                    {
+                        parent.Checked = _settings.NewYearMode;
+                        continue;
+                    }
+                    if (parent.DropDownItems.Count == 0) continue;
+                    for (int j = 0; j < parent.DropDownItems.Count; j++)
+                    {
+                        ToolStripMenuItem child = parent.DropDownItems[j] as ToolStripMenuItem;
+                        if (child == null || child.Tag == null) continue;
+                        string tag = child.Tag.ToString();
+                        if (tag.StartsWith("style_"))
+                            child.Checked = (tag == "style_" + (int)_settings.Style);
+                        else if (tag.StartsWith("theme_"))
+                            child.Checked = (tag == "theme_" + (int)_settings.Theme);
+                        else if (tag.StartsWith("pig_"))
+                            child.Checked = (tag == "pig_" + (int)_settings.Pig);
+                        else if (tag.StartsWith("lang_"))
+                            child.Checked = string.Equals(tag, "lang_" + _settings.Language, StringComparison.OrdinalIgnoreCase);
+                    }
+                }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    try { SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged; } catch { }
+                    if (_animTimer != null) _animTimer.Dispose();
+                    if (_guardTimer != null) _guardTimer.Dispose();
+                    if (_flyout != null) _flyout.Dispose();
+                    if (_widget != null) _widget.Dispose();
+                    if (_trayIcon != null)
+                    {
+                        _trayIcon.Visible = false;
+                        _trayIcon.Dispose();
+                    }
+                    if (_currentIcon != null) _currentIcon.Dispose();
+                    if (_menu != null) _menu.Dispose();
+                    if (_telemetry != null) _telemetry.Dispose();
+                }
+                base.Dispose(disposing);
+            }
+        }
+    }
+}

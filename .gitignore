@@ -1,0 +1,17 @@
+# Compiled executable (use GitHub Releases for prebuilt binaries)
+PiggyBar.exe
+*.exe
+*.pdb
+
+# Local runtime backups & logs
+backups/
+logs/
+*.reg
+*.log
+
+# IDE & temp files
+.vs/
+bin/
+obj/
+*.user
+*.tmp
