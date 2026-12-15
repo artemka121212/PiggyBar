@@ -81,6 +81,9 @@ namespace PiggyBar
         public int ModuleGap = 13;
         public int TaskbarOffset = 0;
         public int OinkCount = 0;
+        public bool AutoCheckUpdates = true;
+        public string SkippedVersion = "";
+        public long LastUpdateCheckUtcTicks = 0;
 
         public string[] GetOrderedModules()
         {
@@ -206,6 +209,16 @@ namespace PiggyBar
                         s.ModuleGap = Clamp(ReadInt(k, "ModuleGap", 13), 4, 28);
                         s.TaskbarOffset = Clamp(ReadInt(k, "TaskbarOffset", 0), -200, 800);
                         s.OinkCount = ReadInt(k, "OinkCount", 0);
+                        s.AutoCheckUpdates = ReadInt(k, "AutoCheckUpdates", 1) != 0;
+                        object skipObj = k.GetValue("SkippedVersion");
+                        if (skipObj != null) s.SkippedVersion = skipObj.ToString().Trim();
+                        object chkObj = k.GetValue("LastUpdateCheckUtc");
+                        if (chkObj != null)
+                        {
+                            long ticks;
+                            if (long.TryParse(chkObj.ToString(), out ticks) && ticks > 0)
+                                s.LastUpdateCheckUtcTicks = ticks;
+                        }
                     }
                 }
             }
@@ -245,6 +258,9 @@ namespace PiggyBar
                         k.SetValue("ModuleGap", ModuleGap, RegistryValueKind.DWord);
                         k.SetValue("TaskbarOffset", TaskbarOffset, RegistryValueKind.DWord);
                         k.SetValue("OinkCount", OinkCount, RegistryValueKind.DWord);
+                        k.SetValue("AutoCheckUpdates", AutoCheckUpdates ? 1 : 0, RegistryValueKind.DWord);
+                        k.SetValue("SkippedVersion", SkippedVersion ?? "", RegistryValueKind.String);
+                        k.SetValue("LastUpdateCheckUtc", LastUpdateCheckUtcTicks.ToString(), RegistryValueKind.String);
                     }
                 }
             }

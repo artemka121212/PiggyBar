@@ -4,7 +4,8 @@ Native Swift / AppKit menu bar system monitor, pixel companion, Quick Controls p
 
 ## Highlights
 
-- **Native Menu Bar Widget:** Live CPU, RAM, GPU, Network, Ping, VPN country, Battery, Volume, and Bluetooth peripheral batteries.
+- **Native Menu Bar Widget:** Live CPU, RAM, GPU, native CPU & GPU temperatures (Apple Silicon & Intel, zero root), Network, Ping, VPN country, Battery, Volume, and Bluetooth peripheral batteries.
+- **Auto-Update Prompt:** Checks GitHub Releases with a native prompt to update or skip, plus manual check and toggle in the menu.
 - **11 Styles, 8 Palettes & 12 Pixel Pets:** Includes analog **Speedo** gauges and festive New Year mode.
 - **Quick Controls Popover:** Right-click Volume, Battery, or Devices for audio/mic mute and Volume, Display Brightness, and Mouse Speed sliders.
 - **macOS Dock Manager:** Change Dock position (`Left` / `Bottom` / `Right`), Auto-Hide, Zero Delay, Magnification, and Dim Hidden Apps — with automatic `com.apple.dock.plist` backup and 1-click restore.

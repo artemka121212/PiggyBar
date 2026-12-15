@@ -47,7 +47,7 @@
 ### Windows 11
 
 **下载预编译版本：**
-1. 从 **[Releases](https://github.com/artemka121212/PiggyBar/releases)** 下载 `PiggyBar-win64-v1.1.0.zip` 并解压。
+1. 从 **[Releases](https://github.com/artemka121212/PiggyBar/releases)** 下载 `PiggyBar-win64-v1.2.0.zip` 并解压。
 2. 运行 **`Run-PiggyBar.cmd`**（便携体验）或 **`Install-PiggyBar.cmd`**（注册自启并自动备份）。
 
 **从源码构建（无需 SDK）：**

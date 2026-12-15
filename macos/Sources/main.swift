@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var quickController: QuickControlsController!
 
     private var animTimer: Timer?
+    private var updateTimer: Timer?
+    private let updater = MacUpdateChecker()
     private var animTick = 0
     private var petTicksRemaining = 0
 
@@ -57,10 +59,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if self.petTicksRemaining > 0 { self.petTicksRemaining -= 1 }
             self.renderFrame()
         }
+
+        // Gentle startup update check (12s after launch, max once per 24h)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
+            guard let self = self else { return }
+            self.updater.checkIfDue(settings: self.settings)
+        }
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 3600.0, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.updater.checkIfDue(settings: self.settings)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         animTimer?.invalidate()
+        updateTimer?.invalidate()
         telemetry.stop()
     }
 
@@ -139,6 +152,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(petItem)
 
         menu.addItem(NSMenuItem.separator())
+        menu.addItem(withTitle: ru ? "Проверить обновления..." : "Check for Updates...", action: #selector(menuCheckUpdates), keyEquivalent: "")
+        let autoUpd = NSMenuItem(title: ru ? "Автопроверка обновлений" : "Auto-Check Updates", action: #selector(menuToggleAutoUpdates), keyEquivalent: "")
+        autoUpd.state = settings.autoCheckUpdates ? .on : .off
+        menu.addItem(autoUpd)
+        menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle: "Activity Monitor", action: #selector(menuActivity), keyEquivalent: "")
         menu.addItem(withTitle: lp.btnQuit, action: #selector(menuQuit), keyEquivalent: "q")
 
@@ -168,6 +186,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuSelectStyle(_ s: NSMenuItem) { if let st = BarStyle(rawValue: s.tag) { settings.style = st; settings.save(); studio.rebuildStyleTab(); renderFrame() } }
     @objc private func menuSelectTheme(_ s: NSMenuItem) { if let th = ColorTheme(rawValue: s.tag) { settings.theme = th; settings.save(); studio.rebuildStyleTab(); renderFrame() } }
     @objc private func menuSelectPet(_ s: NSMenuItem) { if let p = PigCharacter(rawValue: s.tag) { settings.pig = p; settings.save(); studio.rebuildStyleTab(); renderFrame() } }
+    @objc private func menuCheckUpdates() { updater.check(settings: settings, manual: true) }
+    @objc private func menuToggleAutoUpdates() { settings.autoCheckUpdates.toggle(); settings.save() }
     @objc private func menuActivity() { MacSystemControls.openActivityMonitor() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 }

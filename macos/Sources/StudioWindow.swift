@@ -368,9 +368,11 @@ final class StudioWindowController: NSWindowController {
         petBtn.title = String(format: lp.btnPetFmt, settings.oinkCount)
         autoBtn.title = MacDockManager.isAutostartEnabled() ? t("Авто: ВКЛ", "Auto: ON") : t("Авто: ВЫКЛ", "Auto: OFF")
 
-        cpuLabel.stringValue = String(format: "%.0f%%\n%@", snap.cpuPct, snap.cpuModel)
+        let cpuTempStr = snap.cpuTempC > 0 ? String(format: " · %.0f°C", snap.cpuTempC) : ""
+        let gpuTempStr = snap.gpuTempC > 0 ? String(format: " · %.0f°C", snap.gpuTempC) : ""
+        cpuLabel.stringValue = String(format: "%.0f%%%@\n%@", snap.cpuPct, cpuTempStr, snap.cpuModel)
         ramLabel.stringValue = String(format: "%.0f%%\n%.1f / %.0fG", snap.ramPct, snap.ramUsedGb, snap.ramTotalGb)
-        gpuLabel.stringValue = String(format: "%.0f%%\n%@", snap.gpuPct, snap.gpuModel)
+        gpuLabel.stringValue = String(format: "%.0f%%%@\n%@", snap.gpuPct, gpuTempStr, snap.gpuModel)
 
         var infoParts: [String] = []
         if snap.diskFreeGb >= 0 { infoParts.append(String(format: "Disk: %.0fG free", snap.diskFreeGb)) }

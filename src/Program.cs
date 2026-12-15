@@ -132,12 +132,17 @@ namespace PiggyBar
             private string _menuLang = "";
             private readonly System.Windows.Forms.Timer _animTimer;
             private readonly System.Windows.Forms.Timer _guardTimer;
+            private readonly System.Windows.Forms.Timer _updateStartupTimer;
 
             private int _animTick = 0;
+            private int _guardTicks = 0;
             private int _petTicksRemaining = 0;
             private int _petPhase = 0;
             private Icon _currentIcon;
             private DateTime _menuOpenedAt = DateTime.MinValue;
+            private bool _updateCheckBusy = false;
+            private UpdateReleaseInfo _availableUpdate = null;
+            private UpdatePromptForm _updateDialog = null;
 
             public PiggyBarHost(uint wmOpenFlyout, uint wmQuit, bool openFlyoutOnStart, int startTab)
             {
@@ -159,6 +164,17 @@ namespace PiggyBar
 
                 string exePath = Application.ExecutablePath;
                 _flyout = new FlyoutStudio(_settings, _telemetry, exePath, OnSettingsChanged, PetThePig, Close);
+                _flyout.OnUpdateBadgeClicked = delegate
+                {
+                    if (_availableUpdate != null && _availableUpdate.IsNewer)
+                    {
+                        ShowUpdatePrompt(_availableUpdate);
+                    }
+                    else
+                    {
+                        CheckForUpdatesAsync(true);
+                    }
+                };
                 _quickFlyout = new QuickFlyout(_settings, _telemetry, RenderFrame);
 
                 _menu = BuildContextMenu();
@@ -200,6 +216,14 @@ namespace PiggyBar
                 _guardTimer.Interval = 1000;
                 _guardTimer.Tick += OnGuardTick;
 
+                _updateStartupTimer = new System.Windows.Forms.Timer();
+                _updateStartupTimer.Interval = 12000;
+                _updateStartupTimer.Tick += delegate
+                {
+                    _updateStartupTimer.Stop();
+                    MaybeAutoCheckUpdates();
+                };
+
                 Load += delegate
                 {
                     Hide();
@@ -207,6 +231,7 @@ namespace PiggyBar
                     RenderFrame();
                     _animTimer.Start();
                     _guardTimer.Start();
+                    _updateStartupTimer.Start();
                     if (_openFlyoutOnStart)
                     {
                         OpenFlyoutTab(_startTab);
@@ -560,6 +585,110 @@ namespace PiggyBar
                 }
                 if (tip.Length > 63) tip = tip.Substring(0, 63);
                 _trayIcon.Text = tip;
+
+                _guardTicks++;
+                if (_guardTicks >= 3600)
+                {
+                    _guardTicks = 0;
+                    MaybeAutoCheckUpdates();
+                }
+            }
+
+            private void MaybeAutoCheckUpdates()
+            {
+                if (!_settings.AutoCheckUpdates) return;
+                long nowTicks = DateTime.UtcNow.Ticks;
+                if (_settings.LastUpdateCheckUtcTicks > 0 &&
+                    (nowTicks - _settings.LastUpdateCheckUtcTicks) < TimeSpan.FromHours(24).Ticks)
+                {
+                    return;
+                }
+                CheckForUpdatesAsync(false);
+            }
+
+            private void CheckForUpdatesAsync(bool manual)
+            {
+                if (_updateCheckBusy) return;
+                _updateCheckBusy = true;
+
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                {
+                    string err;
+                    UpdateReleaseInfo info = UpdateChecker.FetchLatestRelease(out err);
+                    try
+                    {
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke((Action)delegate
+                            {
+                                _updateCheckBusy = false;
+                                if (info != null)
+                                {
+                                    _settings.LastUpdateCheckUtcTicks = DateTime.UtcNow.Ticks;
+                                    _settings.Save();
+                                }
+
+                                bool ru = _settings.Language == "ru" || _settings.Language == "be" || _settings.Language == "uk";
+                                if (info != null && info.IsNewer)
+                                {
+                                    _availableUpdate = info;
+                                    if (_flyout != null) _flyout.SetAvailableUpdate(info);
+                                    bool skipped = !manual && string.Equals(_settings.SkippedVersion, info.Version, StringComparison.OrdinalIgnoreCase);
+                                    if (!skipped)
+                                    {
+                                        ShowUpdatePrompt(info);
+                                    }
+                                }
+                                else if (manual)
+                                {
+                                    string title = (info == null && !string.IsNullOrEmpty(err))
+                                        ? (ru ? "Ошибка проверки обновлений" : "Update Check Failed")
+                                        : (ru ? "Обновлений нет" : "PiggyBar Is Up to Date");
+                                    string msg = (info == null && !string.IsNullOrEmpty(err))
+                                        ? (ru ? ("Не удалось связаться с GitHub: " + err) : ("Could not reach GitHub Releases: " + err))
+                                        : (ru
+                                            ? ("У вас установлена последняя версия PiggyBar v" + UpdateChecker.CurrentVersion + ".")
+                                            : ("You are already running the latest version (v" + UpdateChecker.CurrentVersion + ")."));
+                                    ShowUpdateInfoDialog(title, msg);
+                                }
+                            });
+                        }
+                        else
+                        {
+                            _updateCheckBusy = false;
+                        }
+                    }
+                    catch
+                    {
+                        _updateCheckBusy = false;
+                    }
+                });
+            }
+
+            private void ShowUpdatePrompt(UpdateReleaseInfo info)
+            {
+                if (info == null) return;
+                if (_updateDialog != null && !_updateDialog.IsDisposed)
+                {
+                    _updateDialog.Activate();
+                    return;
+                }
+                _updateDialog = new UpdatePromptForm(_settings, info, Application.ExecutablePath, Close);
+                _updateDialog.FormClosed += delegate { _updateDialog = null; };
+                _updateDialog.Show();
+                _updateDialog.Activate();
+            }
+
+            private void ShowUpdateInfoDialog(string title, string message)
+            {
+                if (_updateDialog != null && !_updateDialog.IsDisposed)
+                {
+                    _updateDialog.Close();
+                }
+                _updateDialog = new UpdatePromptForm(_settings, title, message);
+                _updateDialog.FormClosed += delegate { _updateDialog = null; };
+                _updateDialog.Show();
+                _updateDialog.Activate();
             }
 
             private void RenderFrame()
@@ -676,6 +805,16 @@ namespace PiggyBar
                 cm.Items.Add(lp.MenuQuickSettings, null, delegate { SystemAudioPower.OpenQuickSettings(); });
                 cm.Items.Add(lp.MenuHiddenTray, null, delegate { SystemAudioPower.OpenTrayOverflow(); });
                 cm.Items.Add(lp.MenuTaskMgr, null, delegate { try { Process.Start("taskmgr.exe"); } catch { } });
+                cm.Items.Add(new ToolStripSeparator());
+                cm.Items.Add(ru ? "Проверить обновления..." : "Check for Updates...", null, delegate { CheckForUpdatesAsync(true); });
+                ToolStripMenuItem autoUpdItem = new ToolStripMenuItem(ru ? "Автопроверка обновлений" : "Auto-Check Updates", null, delegate
+                {
+                    _settings.AutoCheckUpdates = !_settings.AutoCheckUpdates;
+                    _settings.Save();
+                });
+                autoUpdItem.Tag = "opt_autoupdate";
+                cm.Items.Add(autoUpdItem);
+                cm.Items.Add(new ToolStripSeparator());
                 cm.Items.Add(lp.MenuQuit, null, delegate { Close(); });
 
                 cm.Opening += delegate { RefreshContextMenuChecks(); };
@@ -708,6 +847,11 @@ namespace PiggyBar
                         parent.Checked = _settings.NewYearMode;
                         continue;
                     }
+                    if (parent.Tag != null && parent.Tag.ToString() == "opt_autoupdate")
+                    {
+                        parent.Checked = _settings.AutoCheckUpdates;
+                        continue;
+                    }
                     if (parent.DropDownItems.Count == 0) continue;
                     for (int j = 0; j < parent.DropDownItems.Count; j++)
                     {
@@ -733,6 +877,8 @@ namespace PiggyBar
                     try { SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged; } catch { }
                     if (_animTimer != null) _animTimer.Dispose();
                     if (_guardTimer != null) _guardTimer.Dispose();
+                    if (_updateStartupTimer != null) _updateStartupTimer.Dispose();
+                    if (_updateDialog != null && !_updateDialog.IsDisposed) _updateDialog.Dispose();
                     if (_flyout != null) _flyout.Dispose();
                     if (_quickFlyout != null) _quickFlyout.Dispose();
                     if (_widget != null) _widget.Dispose();

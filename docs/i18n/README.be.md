@@ -47,7 +47,7 @@
 ### Windows 11
 
 **Гатовы рэліз:**
-1. Спампуйце `PiggyBar-win64-v1.1.0.zip` з **[Releases](https://github.com/artemka121212/PiggyBar/releases)** і распакуйце.
+1. Спампуйце `PiggyBar-win64-v1.2.0.zip` з **[Releases](https://github.com/artemka121212/PiggyBar/releases)** і распакуйце.
 2. Запусціце **`Run-PiggyBar.cmd`** (партатыўна) або **`Install-PiggyBar.cmd`** (з аўтазапускам і бэкапам).
 
 **Зборка з зыходнікаў (SDK не патрэбен):**

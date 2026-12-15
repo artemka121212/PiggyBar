@@ -47,7 +47,7 @@
 ### Windows 11
 
 **Version précompilée :**
-1. Téléchargez `PiggyBar-win64-v1.1.0.zip` depuis **[Releases](https://github.com/artemka121212/PiggyBar/releases)** et extrayez-le.
+1. Téléchargez `PiggyBar-win64-v1.2.0.zip` depuis **[Releases](https://github.com/artemka121212/PiggyBar/releases)** et extrayez-le.
 2. Lancez **`Run-PiggyBar.cmd`** (portable) ou **`Install-PiggyBar.cmd`** (démarrage auto + sauvegarde).
 
 **Compiler depuis les sources (sans SDK) :**

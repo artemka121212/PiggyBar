@@ -367,6 +367,9 @@ final class AppSettings {
     var moduleOrder: String = AppSettings.defaultModuleOrder
     var moduleGap: Int = 8
     var oinkCount: Int = 0
+    var autoCheckUpdates: Bool = true
+    var skippedVersion: String = ""
+    var lastUpdateCheckUtc: Double = 0
 
     private static let d = UserDefaults.standard
 
@@ -400,6 +403,9 @@ final class AppSettings {
         let gap = d.integer(forKey: "ModuleGap")
         s.moduleGap = gap > 0 ? max(3, min(20, gap)) : 8
         s.oinkCount = d.integer(forKey: "OinkCount")
+        s.autoCheckUpdates = d.object(forKey: "AutoCheckUpdates") as? Bool ?? true
+        s.skippedVersion = d.string(forKey: "SkippedVersion") ?? ""
+        s.lastUpdateCheckUtc = d.double(forKey: "LastUpdateCheckUtc")
         return s
     }
 
@@ -425,6 +431,9 @@ final class AppSettings {
         d.set(getOrderedModules().joined(separator: ","), forKey: "ModuleOrder")
         d.set(moduleGap, forKey: "ModuleGap")
         d.set(oinkCount, forKey: "OinkCount")
+        d.set(autoCheckUpdates, forKey: "AutoCheckUpdates")
+        d.set(skippedVersion, forKey: "SkippedVersion")
+        d.set(lastUpdateCheckUtc, forKey: "LastUpdateCheckUtc")
     }
 
     func getOrderedModules() -> [String] {

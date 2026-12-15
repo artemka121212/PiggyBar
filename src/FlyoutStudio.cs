@@ -63,6 +63,15 @@ namespace PiggyBar
         private string _toastText = "";
         private DateTime _toastUntil = DateTime.MinValue;
         private double _scale = 1.0;
+        private UpdateReleaseInfo _availableUpdate = null;
+
+        public Action OnUpdateBadgeClicked;
+
+        public void SetAvailableUpdate(UpdateReleaseInfo info)
+        {
+            _availableUpdate = info;
+            if (Visible) Invalidate();
+        }
 
         // Drag-and-drop state for taskbar module chips (Tab 1)
         private string _dragModId = null;
@@ -501,9 +510,24 @@ namespace PiggyBar
                 int moodX = pad + titleW + Px(6);
                 int moodW = Math.Max(Px(70), nyBtn.X - moodX - Px(6));
                 Rectangle moodRc = new Rectangle(moodX, hdrY + Px(2), moodW, Px(22));
-                FillRound(g, moodRc, Px(11), Color.FromArgb(36, moodCol.R, moodCol.G, moodCol.B));
-                DrawRound(g, moodRc, Px(11), Color.FromArgb(120, moodCol.R, moodCol.G, moodCol.B));
-                DrawText(g, PixelPigs.GetMoodLabel(mood, lp), secFont, moodCol, moodRc, StringAlignment.Center, true);
+                if (_availableUpdate != null && _availableUpdate.IsNewer)
+                {
+                    bool updHov = (_hoverId == "upd_badge");
+                    FillRound(g, moodRc, Px(11), Color.FromArgb(updHov ? 96 : 56, pal.Vpn.R, pal.Vpn.G, pal.Vpn.B));
+                    DrawRound(g, moodRc, Px(11), Color.FromArgb(205, pal.Vpn.R, pal.Vpn.G, pal.Vpn.B));
+                    DrawText(g, "\u2191 v" + _availableUpdate.Version, secFont, Color.FromArgb(236, 255, 244), moodRc, StringAlignment.Center, true);
+                    AddHit(moodRc, "upd_badge", delegate
+                    {
+                        Hide();
+                        if (OnUpdateBadgeClicked != null) OnUpdateBadgeClicked();
+                    });
+                }
+                else
+                {
+                    FillRound(g, moodRc, Px(11), Color.FromArgb(36, moodCol.R, moodCol.G, moodCol.B));
+                    DrawRound(g, moodRc, Px(11), Color.FromArgb(120, moodCol.R, moodCol.G, moodCol.B));
+                    DrawText(g, PixelPigs.GetMoodLabel(mood, lp), secFont, moodCol, moodRc, StringAlignment.Center, true);
+                }
 
                 bool nyHover = _hoverId == "ny_btn";
                 Color nyAccent = _settings.NewYearMode ? pal.StudioAccent : Color.FromArgb(140, 152, 178);

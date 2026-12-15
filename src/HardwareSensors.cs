@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
@@ -30,6 +32,7 @@ namespace PiggyBar
     {
         private const uint FILE_MAP_READ = 0x0004;
         private const uint MAHM_SIGNATURE = 0x4D41484D; // 'MAHM'
+        private const uint HWINFO_SIGNATURE = 0x53695748; // 'HWiS'
         private const uint PDH_FMT_DOUBLE = 0x00000200;
 
         // AMD ADL_PMLOG_SENSORS indices (from official AMD ADL SDK adl_defines.h)
@@ -231,6 +234,16 @@ namespace PiggyBar
         private float _cachedDiskC = -1f;
         private string _cachedDisk2Label = "";
         private float _cachedDisk2 = -1f;
+
+        // ACPI static BIOS stub detection (e.g., hardcoded 3010 dK = 27.85 C on desktop boards)
+        private float _acpiFirstVal = -1f;
+        private bool _acpiSawChange = false;
+
+        // Lazy LibreHardwareMonitor / OpenHardwareMonitor WMI cache (0ms overhead when absent)
+        private string _lhmNamespace = null;
+        private DateTime _lastLhmProbeUtc = DateTime.MinValue;
+        private DateTime _lastWmiAcpiProbeUtc = DateTime.MinValue;
+        private bool _wmiAcpiSupported = true;
 
         public HardwareSensors()
         {
@@ -495,29 +508,34 @@ namespace PiggyBar
         {
             HardwareSensorData d = new HardwareSensorData();
 
-            // 1. Native hardware driver APIs first (zero admin, zero third-party apps):
-            //    NVML (NVIDIA GPU) + AMD ADL2 (AMD APU/CPU + AMD GPU)
+            // 1. Primary: Native PC hardware driver & OS resources first (zero admin, zero third-party apps):
+            //    NVIDIA NVML, AMD ADL2 (Radeon GPU + Ryzen APU), live Windows ACPI Thermal Zones, PDH VRAM/Clock
             bool hasNvml = ReadNvml(d);
             bool hasAdl = ReadAdl(d);
-
-            // 2. Optional enrichment from MSI Afterburner shared memory for still-missing fields
-            //    (must run before ACPI Thermal Zones, which often report static ~28 C on desktop boards)
-            bool hasMahm = false;
-            if (d.CpuTempC <= 0f || d.GpuTempC <= 0f || d.CpuPowerW < 0f || d.GpuPowerW < 0f)
-            {
-                hasMahm = ReadMahmFillMissing(d);
-            }
-
-            // 3. Native Windows OS fallbacks (ACPI Thermal Zones & PDH GPU Memory)
             bool hasAcpi = false;
             if (d.CpuTempC <= 0f)
             {
                 hasAcpi = ReadAcpiThermalPdh(d);
+                if (!hasAcpi) hasAcpi = ReadAcpiThermalWmi(d);
             }
             if (d.GpuVramUsedMb < 0f)
             {
                 ReadGpuVramPdh(d);
             }
+
+            // 2. Optional add-on enrichment ONLY for fields still missing (e.g. desktop boards where
+            //    BIOS ACPI is a static placeholder and Windows has no user-mode CPU MSR temp API)
+            bool hasMahm = false;
+            bool hasHwinfo = false;
+            bool hasCoreTemp = false;
+            bool hasAida = false;
+            bool hasLhm = false;
+
+            if (NeedMoreHardwareData(d)) hasMahm = ReadMahmFillMissing(d);
+            if (NeedMoreHardwareData(d)) hasHwinfo = ReadHwInfoFillMissing(d);
+            if (d.CpuTempC <= 0f) hasCoreTemp = ReadCoreTempFillMissing(d);
+            if (d.CpuTempC <= 0f || d.GpuTempC <= 0f) hasAida = ReadAida64FillMissing(d);
+            if (d.CpuTempC <= 0f || d.CpuPowerW < 0f) hasLhm = ReadLibreHwMonWmiFillMissing(d);
 
             if (d.CpuClockMhz <= 0f)
             {
@@ -539,9 +557,18 @@ namespace PiggyBar
             if (hasNvml) src.Add("NVML");
             if (hasAcpi) src.Add("ACPI");
             if (hasMahm) src.Add("MAHM");
+            if (hasHwinfo) src.Add("HWiNFO");
+            if (hasCoreTemp) src.Add("CoreTemp");
+            if (hasAida) src.Add("AIDA64");
+            if (hasLhm) src.Add("LHM");
             d.Source = src.Count > 0 ? string.Join("+", src.ToArray()) : "OS";
 
             return d;
+        }
+
+        private static bool NeedMoreHardwareData(HardwareSensorData d)
+        {
+            return d.CpuTempC <= 0f || d.GpuTempC <= 0f || d.CpuPowerW < 0f || d.GpuPowerW < 0f;
         }
 
         private bool ReadAdl(HardwareSensorData d)
@@ -700,7 +727,7 @@ namespace PiggyBar
                     {
                         // Standard Windows High Precision Temperature is in tenths of Kelvin (e.g., 3200 = 46.85 C)
                         double c = v.DoubleValue / 10.0 - 273.15;
-                        if (c >= 15.0 && c <= 125.0 && (float)c > bestTemp)
+                        if (c >= 15.0 && c <= 125.0 && AcceptLiveAcpiTemp((float)c) && (float)c > bestTemp)
                         {
                             bestTemp = (float)c;
                         }
@@ -717,7 +744,7 @@ namespace PiggyBar
                         {
                             // Standard Windows Thermal Zone Temperature is in Kelvin (e.g., 320 = 46.85 C)
                             double c = v.DoubleValue - 273.15;
-                            if (c >= 15.0 && c <= 125.0 && (float)c > bestTemp)
+                            if (c >= 15.0 && c <= 125.0 && AcceptLiveAcpiTemp((float)c) && (float)c > bestTemp)
                             {
                                 bestTemp = (float)c;
                             }
@@ -733,6 +760,368 @@ namespace PiggyBar
             }
             catch { }
             return false;
+        }
+
+        private bool AcceptLiveAcpiTemp(float c)
+        {
+            if (_acpiFirstVal < 0f)
+            {
+                _acpiFirstVal = c;
+            }
+            else if (Math.Abs(c - _acpiFirstVal) >= 0.25f)
+            {
+                _acpiSawChange = true;
+            }
+
+            // Filter known hardcoded Intel/AMI desktop BIOS ACPI DSDT placeholder constants
+            // (3010 dK = 27.85 C, 3030 dK = 29.85 C, 2990 dK = 25.85 C, 2900 dK = 16.85 C)
+            // unless the thermal zone has actually demonstrated live temperature changes.
+            if (!_acpiSawChange)
+            {
+                if (Math.Abs(c - 27.85f) < 0.08f || Math.Abs(c - 29.85f) < 0.08f ||
+                    Math.Abs(c - 25.85f) < 0.08f || Math.Abs(c - 16.85f) < 0.08f)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private bool ReadAcpiThermalWmi(HardwareSensorData d)
+        {
+            if (!_wmiAcpiSupported) return false;
+            if ((DateTime.UtcNow - _lastWmiAcpiProbeUtc).TotalSeconds < 2.0) return false;
+            _lastWmiAcpiProbeUtc = DateTime.UtcNow;
+            try
+            {
+                float bestTemp = -1f;
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
+                using (ManagementObjectCollection col = s.Get())
+                {
+                    foreach (ManagementObject obj in col)
+                    {
+                        object v = obj["CurrentTemperature"];
+                        if (v == null) continue;
+                        double c = Convert.ToDouble(v) / 10.0 - 273.15;
+                        if (c >= 15.0 && c <= 125.0 && (float)c > bestTemp)
+                        {
+                            bestTemp = (float)c;
+                        }
+                    }
+                }
+                if (bestTemp > 0f && AcceptLiveAcpiTemp(bestTemp))
+                {
+                    d.CpuTempC = bestTemp;
+                    return true;
+                }
+            }
+            catch
+            {
+                _wmiAcpiSupported = false;
+            }
+            return false;
+        }
+
+        private static bool ReadHwInfoFillMissing(HardwareSensorData d)
+        {
+            IntPtr h = OpenFileMappingW(FILE_MAP_READ, false, @"Global\HWiNFO_SENS_SM2");
+            if (h == IntPtr.Zero) h = OpenFileMappingW(FILE_MAP_READ, false, "HWiNFO_SENS_SM2");
+            if (h == IntPtr.Zero) return false;
+            IntPtr p = IntPtr.Zero;
+            try
+            {
+                p = MapViewOfFile(h, FILE_MAP_READ, 0, 0, UIntPtr.Zero);
+                if (p == IntPtr.Zero) return false;
+
+                uint sig = (uint)Marshal.ReadInt32(p, 0);
+                if (sig != HWINFO_SIGNATURE) return false;
+
+                uint readOff = (uint)Marshal.ReadInt32(p, 0x20);
+                uint readElemSize = (uint)Marshal.ReadInt32(p, 0x24);
+                uint readCount = (uint)Marshal.ReadInt32(p, 0x28);
+                if (readOff < 40 || readElemSize < 316 || readCount == 0 || readCount > 4096) return false;
+
+                byte[] lblBuf = new byte[128];
+                byte[] dblBuf = new byte[8];
+                float fallbackCpuTemp = -1f;
+                bool filledAny = false;
+
+                for (uint i = 0; i < readCount; i++)
+                {
+                    IntPtr ep = new IntPtr(p.ToInt64() + readOff + (long)i * readElemSize);
+                    int rType = Marshal.ReadInt32(ep, 0); // 1=Temp, 5=Power, 6=Clock
+                    if (rType != 1 && rType != 5 && rType != 6) continue;
+
+                    Marshal.Copy(new IntPtr(ep.ToInt64() + 0x0C), lblBuf, 0, 128);
+                    int nLen = 0;
+                    while (nLen < 128 && lblBuf[nLen] != 0) nLen++;
+                    if (nLen == 0) continue;
+                    string label = Encoding.Default.GetString(lblBuf, 0, nLen);
+
+                    Marshal.Copy(new IntPtr(ep.ToInt64() + 0x11C), dblBuf, 0, 8);
+                    double val = BitConverter.ToDouble(dblBuf, 0);
+                    if (double.IsNaN(val) || double.IsInfinity(val)) continue;
+
+                    if (rType == 1 && val >= 10.0 && val <= 135.0)
+                    {
+                        if (d.CpuTempC <= 0f)
+                        {
+                            if (label.IndexOf("CPU Package", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                label.IndexOf("Tctl/Tdie", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                label.IndexOf("CPU (Tctl", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                label.IndexOf("Core Max", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                d.CpuTempC = (float)val;
+                                filledAny = true;
+                            }
+                            else if ((label.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                      label.IndexOf("Core #", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                                     label.IndexOf("Distance", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                     (float)val > fallbackCpuTemp)
+                            {
+                                fallbackCpuTemp = (float)val;
+                            }
+                        }
+                        if (d.GpuTempC <= 0f && string.Equals(label, "GPU Temperature", StringComparison.OrdinalIgnoreCase))
+                        {
+                            d.GpuTempC = (float)val;
+                            filledAny = true;
+                        }
+                    }
+                    else if (rType == 5 && val >= 0.0 && val <= 1000.0)
+                    {
+                        if (d.CpuPowerW < 0f && label.IndexOf("CPU Package Power", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            d.CpuPowerW = (float)val;
+                            filledAny = true;
+                        }
+                        else if (d.GpuPowerW < 0f && label.IndexOf("GPU Power", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            d.GpuPowerW = (float)val;
+                            filledAny = true;
+                        }
+                    }
+                    else if (rType == 6 && val >= 200.0 && val <= 10000.0)
+                    {
+                        if (d.CpuClockMhz <= 0f &&
+                            (label.IndexOf("Core 0 Clock", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             label.IndexOf("P-core 0 Clock", StringComparison.OrdinalIgnoreCase) >= 0))
+                        {
+                            d.CpuClockMhz = (float)val;
+                            filledAny = true;
+                        }
+                    }
+                }
+
+                if (d.CpuTempC <= 0f && fallbackCpuTemp > 0f)
+                {
+                    d.CpuTempC = fallbackCpuTemp;
+                    filledAny = true;
+                }
+                return filledAny;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (p != IntPtr.Zero) UnmapViewOfFile(p);
+                if (h != IntPtr.Zero) CloseHandle(h);
+            }
+        }
+
+        private static bool ReadCoreTempFillMissing(HardwareSensorData d)
+        {
+            IntPtr h = OpenFileMappingW(FILE_MAP_READ, false, "CoreTempMappingObjectEx");
+            if (h == IntPtr.Zero) h = OpenFileMappingW(FILE_MAP_READ, false, "CoreTempMappingObject");
+            if (h == IntPtr.Zero) return false;
+            IntPtr p = IntPtr.Zero;
+            try
+            {
+                p = MapViewOfFile(h, FILE_MAP_READ, 0, 0, UIntPtr.Zero);
+                if (p == IntPtr.Zero) return false;
+
+                uint tjMax0 = (uint)Marshal.ReadInt32(p, 1024);
+                uint coreCnt = (uint)Marshal.ReadInt32(p, 1536);
+                if (coreCnt == 0 || coreCnt > 256) return false;
+
+                byte isFahr = Marshal.ReadByte(p, 2684);
+                byte isDelta = Marshal.ReadByte(p, 2685);
+                byte[] fBuf = new byte[4];
+
+                float maxTemp = -1f;
+                for (uint i = 0; i < coreCnt; i++)
+                {
+                    Marshal.Copy(new IntPtr(p.ToInt64() + 1544 + (long)i * 4), fBuf, 0, 4);
+                    float t = BitConverter.ToSingle(fBuf, 0);
+                    if (float.IsNaN(t) || float.IsInfinity(t)) continue;
+                    if (isDelta != 0 && tjMax0 >= 60 && tjMax0 <= 125) t = tjMax0 - t;
+                    if (isFahr != 0) t = (t - 32f) * 5f / 9f;
+                    if (t >= 10f && t <= 135f && t > maxTemp) maxTemp = t;
+                }
+
+                if (maxTemp > 0f)
+                {
+                    d.CpuTempC = maxTemp;
+                    if (d.CpuClockMhz <= 0f)
+                    {
+                        Marshal.Copy(new IntPtr(p.ToInt64() + 2572), fBuf, 0, 4);
+                        float spd = BitConverter.ToSingle(fBuf, 0);
+                        if (spd > 200f && spd < 10000f) d.CpuClockMhz = spd;
+                    }
+                    return true;
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (p != IntPtr.Zero) UnmapViewOfFile(p);
+                if (h != IntPtr.Zero) CloseHandle(h);
+            }
+        }
+
+        private static bool ReadAida64FillMissing(HardwareSensorData d)
+        {
+            IntPtr h = OpenFileMappingW(FILE_MAP_READ, false, "AIDA64_SensorValues");
+            if (h == IntPtr.Zero) return false;
+            IntPtr p = IntPtr.Zero;
+            try
+            {
+                p = MapViewOfFile(h, FILE_MAP_READ, 0, 0, UIntPtr.Zero);
+                if (p == IntPtr.Zero) return false;
+                string xml = Marshal.PtrToStringAnsi(p);
+                if (string.IsNullOrEmpty(xml)) return false;
+
+                bool filled = false;
+                if (d.CpuTempC <= 0f)
+                {
+                    float t = ExtractAidaSensor(xml, "TCPUPKG");
+                    if (t <= 0f) t = ExtractAidaSensor(xml, "TCPU");
+                    if (t <= 0f) t = ExtractAidaSensor(xml, "TCPU1");
+                    if (t >= 10f && t <= 135f) { d.CpuTempC = t; filled = true; }
+                }
+                if (d.GpuTempC <= 0f)
+                {
+                    float t = ExtractAidaSensor(xml, "TGPU1DIO");
+                    if (t <= 0f) t = ExtractAidaSensor(xml, "TGPU1");
+                    if (t >= 10f && t <= 135f) { d.GpuTempC = t; filled = true; }
+                }
+                return filled;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (p != IntPtr.Zero) UnmapViewOfFile(p);
+                if (h != IntPtr.Zero) CloseHandle(h);
+            }
+        }
+
+        private static float ExtractAidaSensor(string xml, string id)
+        {
+            string marker = "<id>" + id + "</id>";
+            int idx = xml.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return -1f;
+            int vStart = xml.IndexOf("<value>", idx, StringComparison.OrdinalIgnoreCase);
+            if (vStart < 0 || vStart - idx > 220) return -1f;
+            vStart += 7;
+            int vEnd = xml.IndexOf("</value>", vStart, StringComparison.OrdinalIgnoreCase);
+            if (vEnd <= vStart) return -1f;
+            string raw = xml.Substring(vStart, vEnd - vStart).Trim().Replace(',', '.');
+            float val;
+            return float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out val) ? val : -1f;
+        }
+
+        private bool ReadLibreHwMonWmiFillMissing(HardwareSensorData d)
+        {
+            if (_lhmNamespace == null)
+            {
+                if ((DateTime.UtcNow - _lastLhmProbeUtc).TotalSeconds < 30.0) return false;
+                _lastLhmProbeUtc = DateTime.UtcNow;
+                string[] candidates = new string[] { @"root\LibreHardwareMonitor", @"root\OpenHardwareMonitor" };
+                for (int i = 0; i < candidates.Length; i++)
+                {
+                    try
+                    {
+                        using (ManagementObjectSearcher probe = new ManagementObjectSearcher(candidates[i], "SELECT Name FROM Sensor WHERE SensorType='Temperature'"))
+                        using (ManagementObjectCollection col = probe.Get())
+                        {
+                            if (col.Count > 0)
+                            {
+                                _lhmNamespace = candidates[i];
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                if (_lhmNamespace == null) return false;
+            }
+
+            try
+            {
+                bool filled = false;
+                float fallbackCpuTemp = -1f;
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher(_lhmNamespace, "SELECT Name, SensorType, Value, Parent FROM Sensor WHERE SensorType='Temperature' OR SensorType='Power'"))
+                using (ManagementObjectCollection col = s.Get())
+                {
+                    foreach (ManagementObject obj in col)
+                    {
+                        string name = obj["Name"] != null ? obj["Name"].ToString() : "";
+                        string stype = obj["SensorType"] != null ? obj["SensorType"].ToString() : "";
+                        string parent = obj["Parent"] != null ? obj["Parent"].ToString() : "";
+                        object valObj = obj["Value"];
+                        if (valObj == null) continue;
+                        float val = Convert.ToSingle(valObj);
+                        if (float.IsNaN(val) || float.IsInfinity(val)) continue;
+
+                        bool isCpu = parent.IndexOf("cpu", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     name.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                        if (stype == "Temperature" && val >= 10f && val <= 135f && isCpu && d.CpuTempC <= 0f)
+                        {
+                            if (name.IndexOf("Package", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                name.IndexOf("Tctl", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                name.IndexOf("Core Max", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                name.IndexOf("Core Average", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                d.CpuTempC = val;
+                                filled = true;
+                            }
+                            else if (val > fallbackCpuTemp)
+                            {
+                                fallbackCpuTemp = val;
+                            }
+                        }
+                        else if (stype == "Power" && val >= 0f && val <= 1000f && isCpu && d.CpuPowerW < 0f)
+                        {
+                            if (name.IndexOf("Package", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                d.CpuPowerW = val;
+                                filled = true;
+                            }
+                        }
+                    }
+                }
+                if (d.CpuTempC <= 0f && fallbackCpuTemp > 0f)
+                {
+                    d.CpuTempC = fallbackCpuTemp;
+                    filled = true;
+                }
+                return filled;
+            }
+            catch
+            {
+                _lhmNamespace = null;
+                return false;
+            }
         }
 
         private void ReadGpuVramPdh(HardwareSensorData d)

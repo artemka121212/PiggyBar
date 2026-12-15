@@ -47,7 +47,7 @@
 ### Windows 11
 
 **リリース版：**
-1. **[Releases](https://github.com/artemka121212/PiggyBar/releases)** から `PiggyBar-win64-v1.1.0.zip` をダウンロードして展開。
+1. **[Releases](https://github.com/artemka121212/PiggyBar/releases)** から `PiggyBar-win64-v1.2.0.zip` をダウンロードして展開。
 2. **`Run-PiggyBar.cmd`**（ポータブル起動）または **`Install-PiggyBar.cmd`**（自動起動登録＋バックアップ）を実行。
 
 **ソースからビルド（SDK 不要）：**

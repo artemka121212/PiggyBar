@@ -47,7 +47,7 @@
 ### Windows 11
 
 **릴리스 다운로드:**
-1. **[Releases](https://github.com/artemka121212/PiggyBar/releases)** 에서 `PiggyBar-win64-v1.1.0.zip`을 받아 압축을 풉니다.
+1. **[Releases](https://github.com/artemka121212/PiggyBar/releases)** 에서 `PiggyBar-win64-v1.2.0.zip`을 받아 압축을 풉니다.
 2. **`Run-PiggyBar.cmd`** (포터블 실행) 또는 **`Install-PiggyBar.cmd`** (자동 시작 등록 + 백업)를 실행하세요.
 
 **소스에서 빌드 (SDK 불필요):**

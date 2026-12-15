@@ -23,7 +23,8 @@
 
 - **Windows 11 & macOS:** Docks cleanly inside the Windows 11 taskbar, floats in **Above Taskbar (2nd Row)** mode, or runs natively in the **macOS Menu Bar**.
 - **Quick Controls:** Right-click Volume, Battery, Devices, or Network for instant Audio/Mic mute, Display Brightness, Volume, and Mouse Speed sliders.
-- **Live Hardware Telemetry:** Real-time CPU, RAM, GPU, temperatures (`°C`), power, clocks, VRAM, fan, disk free space, network, ping, VPN country, and Bluetooth peripheral batteries — zero admin required (NVIDIA, AMD, OS sensors, plus optional MSI Afterburner).
+- **Live Hardware Telemetry:** Native PC hardware & OS sensors first — real-time CPU, RAM, GPU, temperatures (`°C`), power, clocks, VRAM, fan, disk free space, network, ping, VPN country, and Bluetooth peripheral batteries (native Apple Silicon & Intel Mac temps, NVIDIA NVML, AMD ADL2, live Windows ACPI; optional enrichment from MSI Afterburner, HWiNFO64, Core Temp, AIDA64, or LibreHardwareMonitor).
+- **Auto-Update Prompt:** Gently checks GitHub Releases for new versions with a clean prompt to update, open the release page, or skip — plus manual check and toggle in the right-click menu.
 - **11 Display Styles & 8 Palettes:** `Wave`, `LED`, `Bars`, `Digits`, `Pixel`, `Gauge`, `Matrix`, `Rings`, `Dual`, `Pulse`, and analog **`Speedo`** across 8 themes (`Classic`, `Cyber`, `Matrix`, `Nord`, `Sunset`, `Sakura`, `Winter`, `Mono`).
 - **12 Pixel Companions + Festive Mode:** Pigs, cats, dogs, fox, bunny, and duck that react to CPU/GPU load and rotate localized meme reactions across **12 languages**.
 - **Drag-and-Drop Constructor + Taskbar / Dock Controls:** Reorder or toggle modules, tune gap/shift, and customize the Windows 11 Taskbar or macOS Dock with automatic backups and 1-click restore.
@@ -52,7 +53,7 @@
 ### Windows 11
 
 **Download release:**
-1. Grab `PiggyBar-win64-v1.1.0.zip` from **[Releases](https://github.com/artemka121212/PiggyBar/releases)** and extract it.
+1. Grab `PiggyBar-win64-v1.2.0.zip` from **[Releases](https://github.com/artemka121212/PiggyBar/releases)** and extract it.
 2. Run **`Run-PiggyBar.cmd`** (portable) or **`Install-PiggyBar.cmd`** (with autostart & automatic registry backup).
 
 **Build from source (no SDK needed):**

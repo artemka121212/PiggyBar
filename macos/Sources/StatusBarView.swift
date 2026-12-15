@@ -144,8 +144,19 @@ final class StatusBarView: NSView {
                 drawMetric(x: x, w: w, h: H, label: "GPU", pct: snap.gpuPct, hist: snap.gpuHistory, color: pal.gpu, subFg: subFg, fg: fg, pal: pal)
                 piggyMenuRanges.append(NSRange(location: i == 0 ? 0 : rStart, length: rLen + (i == 0 ? rStart : 0)))
             case "temp":
-                let t = max(snap.cpuTempC, snap.gpuTempC)
-                drawTextPair(x: x, w: w, h: H, top: "TMP", bottom: t > 0 ? String(format: "%.0f°", t) : "--", topCol: subFg, botCol: pal.warn)
+                if snap.cpuTempC > 0 && snap.gpuTempC > 0 {
+                    drawTextPair(
+                        x: x, w: w, h: H,
+                        top: String(format: "C %.0f°", snap.cpuTempC),
+                        bottom: String(format: "G %.0f°", snap.gpuTempC),
+                        topCol: snap.cpuTempC >= 80 ? pal.hot : (snap.cpuTempC >= 64 ? pal.warn : pal.cpu),
+                        botCol: snap.gpuTempC >= 76 ? pal.hot : (snap.gpuTempC >= 60 ? pal.warn : pal.gpu)
+                    )
+                } else {
+                    let t = max(snap.cpuTempC, snap.gpuTempC)
+                    let lbl = snap.cpuTempC > 0 ? "CPU" : "GPU"
+                    drawTextPair(x: x, w: w, h: H, top: lbl, bottom: t > 0 ? String(format: "%.0f°", t) : "--", topCol: subFg, botCol: t >= 78 ? pal.hot : pal.warn)
+                }
                 piggyMenuRanges.append(NSRange(location: rStart, length: rLen))
             case "net":
                 let spd = MacTelemetryService.formatSpeed(snap.netDownBps + snap.netUpBps)

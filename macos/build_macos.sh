@@ -24,6 +24,7 @@ SWIFT_FILES=(
   "$SRC_DIR/StatusBarView.swift"
   "$SRC_DIR/QuickControlsPopover.swift"
   "$SRC_DIR/StudioWindow.swift"
+  "$SRC_DIR/UpdateChecker.swift"
   "$SRC_DIR/main.swift"
 )
 

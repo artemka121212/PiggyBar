@@ -95,6 +95,7 @@ final class MacTelemetryService {
                 let cpu = sampleCpu()
                 let ram = sampleRam()
                 let gpu = sampleGpu()
+                let temps = MacThermalSensors.sample()
                 sampleNetwork()
                 sampleBattery()
                 sampleAudio()
@@ -122,6 +123,8 @@ final class MacTelemetryService {
                 snap.cpuPct = cpu
                 snap.ramPct = ram
                 snap.gpuPct = gpu
+                snap.cpuTempC = temps.cpuC
+                snap.gpuTempC = temps.gpuC
                 snap.diskFreeGb = diskGb
                 cpuHist[histHead] = cpu
                 ramHist[histHead] = ram
@@ -456,7 +459,7 @@ final class MacTelemetryService {
             defer { self?.geoBusy = false }
             guard let url = URL(string: "https://ifconfig.co/country-iso") else { return }
             var req = URLRequest(url: url, timeoutInterval: 2.5)
-            req.setValue("PiggyBar/1.1", forHTTPHeaderField: "User-Agent")
+            req.setValue("PiggyBar/1.2", forHTTPHeaderField: "User-Agent")
             let sem = DispatchSemaphore(value: 0)
             var code = ""
             URLSession.shared.dataTask(with: req) { data, _, _ in
@@ -482,5 +485,215 @@ final class MacTelemetryService {
         let mb = kb / 1024.0
         if mb < 10 { return String(format: "%.1fM", mb) }
         return String(format: "%.0fM", mb)
+    }
+}
+
+/// Native zero-root macOS thermal reader:
+/// 1) Apple Silicon (M1/M2/M3/M4): IOHIDEventSystemClient (loaded via dlsym from IOKit.framework)
+/// 2) Intel Mac & SMC fallback: AppleSMC IOKit UserClient (sp78 / flt keys)
+enum MacThermalSensors {
+    private typealias HidCreateFn = @convention(c) (CFAllocator?) -> UnsafeMutableRawPointer?
+    private typealias HidSetMatchingFn = @convention(c) (UnsafeMutableRawPointer?, CFDictionary?) -> Int32
+    private typealias HidCopyServicesFn = @convention(c) (UnsafeMutableRawPointer?) -> Unmanaged<CFArray>?
+    private typealias HidCopyPropFn = @convention(c) (UnsafeMutableRawPointer?, CFString?) -> Unmanaged<CFTypeRef>?
+    private typealias HidCopyEventFn = @convention(c) (UnsafeMutableRawPointer?, Int64, Int32, Int64) -> UnsafeMutableRawPointer?
+    private typealias HidGetFloatFn = @convention(c) (UnsafeMutableRawPointer?, UInt32) -> Double
+
+    private static let iokitHandle: UnsafeMutableRawPointer? = {
+        dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY)
+    }()
+
+    private static let hidCreate: HidCreateFn? = {
+        guard let h = iokitHandle, let s = dlsym(h, "IOHIDEventSystemClientCreate") else { return nil }
+        return unsafeBitCast(s, to: HidCreateFn.self)
+    }()
+    private static let hidSetMatching: HidSetMatchingFn? = {
+        guard let h = iokitHandle, let s = dlsym(h, "IOHIDEventSystemClientSetMatching") else { return nil }
+        return unsafeBitCast(s, to: HidSetMatchingFn.self)
+    }()
+    private static let hidCopyServices: HidCopyServicesFn? = {
+        guard let h = iokitHandle, let s = dlsym(h, "IOHIDEventSystemClientCopyServices") else { return nil }
+        return unsafeBitCast(s, to: HidCopyServicesFn.self)
+    }()
+    private static let hidCopyProp: HidCopyPropFn? = {
+        guard let h = iokitHandle, let s = dlsym(h, "IOHIDServiceClientCopyProperty") else { return nil }
+        return unsafeBitCast(s, to: HidCopyPropFn.self)
+    }()
+    private static let hidCopyEvent: HidCopyEventFn? = {
+        guard let h = iokitHandle, let s = dlsym(h, "IOHIDServiceClientCopyEvent") else { return nil }
+        return unsafeBitCast(s, to: HidCopyEventFn.self)
+    }()
+    private static let hidGetFloat: HidGetFloatFn? = {
+        guard let h = iokitHandle, let s = dlsym(h, "IOHIDEventGetFloatValue") else { return nil }
+        return unsafeBitCast(s, to: HidGetFloatFn.self)
+    }()
+
+    static func sample() -> (cpuC: Float, gpuC: Float) {
+        var res = readAppleSiliconHid()
+        if res.cpuC <= 0 || res.gpuC <= 0 {
+            let smc = readAppleSmc()
+            if res.cpuC <= 0 { res.cpuC = smc.cpuC }
+            if res.gpuC <= 0 { res.gpuC = smc.gpuC }
+        }
+        return res
+    }
+
+    private static func readAppleSiliconHid() -> (cpuC: Float, gpuC: Float) {
+        guard let create = hidCreate, let setMatch = hidSetMatching,
+              let copySvcs = hidCopyServices, let copyProp = hidCopyProp,
+              let copyEvent = hidCopyEvent, let getFloat = hidGetFloat else {
+            return (-1, -1)
+        }
+        guard let client = create(kCFAllocatorDefault) else { return (-1, -1) }
+        defer { Unmanaged<AnyObject>.fromOpaque(client).release() }
+
+        let matching: [String: Any] = [
+            "PrimaryUsagePage": 0xFF00,
+            "PrimaryUsage": 0x05
+        ]
+        _ = setMatch(client, matching as CFDictionary)
+
+        guard let cfArr = copySvcs(client)?.takeRetainedValue() else { return (-1, -1) }
+        let count = CFArrayGetCount(cfArr)
+        var cpuTemps: [Float] = []
+        var gpuTemps: [Float] = []
+        var anyTemps: [Float] = []
+
+        for i in 0..<count {
+            guard let rawSvc = CFArrayGetValueAtIndex(cfArr, i) else { continue }
+            let svc = UnsafeMutableRawPointer(mutating: rawSvc)
+            guard let prop = copyProp(svc, "Product" as CFString)?.takeRetainedValue() as? String else { continue }
+            guard let ev = copyEvent(svc, 15, 0, 0) else { continue }
+            defer { Unmanaged<AnyObject>.fromOpaque(ev).release() }
+
+            let val = Float(getFloat(ev, 15 << 16))
+            guard val >= 10.0 && val <= 130.0 else { continue }
+
+            let low = prop.lowercased()
+            if low.contains("gpu mtr") || low.contains("pmu tdev") || low.contains("gpu die") {
+                gpuTemps.append(val)
+            } else if low.contains("tdie") || low.contains("pacc mtr") || low.contains("eacc mtr") ||
+                      low.contains("soc mtr") || low.contains("pmu tp") || low.contains("cpu") {
+                cpuTemps.append(val)
+            } else {
+                anyTemps.append(val)
+            }
+        }
+
+        let cpuC: Float = !cpuTemps.isEmpty
+            ? (cpuTemps.reduce(0, +) / Float(cpuTemps.count))
+            : (!anyTemps.isEmpty ? (anyTemps.max() ?? -1) : -1)
+        let gpuC: Float = !gpuTemps.isEmpty
+            ? (gpuTemps.reduce(0, +) / Float(gpuTemps.count))
+            : -1
+        return (cpuC, gpuC)
+    }
+
+    // --- AppleSMC UserClient (Intel Mac + Apple Silicon fallback) ---
+    private struct SMCKeyDataVers {
+        var major: UInt8 = 0
+        var minor: UInt8 = 0
+        var build: UInt8 = 0
+        var reserved: UInt8 = 0
+        var release: UInt16 = 0
+    }
+
+    private struct SMCKeyDataPLimit {
+        var version: UInt16 = 0
+        var length: UInt16 = 0
+        var cpuPLimit: UInt32 = 0
+        var gpuPLimit: UInt32 = 0
+        var memPLimit: UInt32 = 0
+    }
+
+    private struct SMCKeyDataKeyInfo {
+        var dataSize: UInt32 = 0
+        var dataType: UInt32 = 0
+        var dataAttributes: UInt8 = 0
+    }
+
+    private struct SMCKeyData {
+        var key: UInt32 = 0
+        var vers = SMCKeyDataVers()
+        var pLimitData = SMCKeyDataPLimit()
+        var keyInfo = SMCKeyDataKeyInfo()
+        var result: UInt8 = 0
+        var status: UInt8 = 0
+        var data8: UInt8 = 0
+        var data32: UInt32 = 0
+        var bytes: (
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+            UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8
+        ) = (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
+    }
+
+    private static func fourCC(_ s: String) -> UInt32 {
+        var res: UInt32 = 0
+        for b in s.utf8.prefix(4) { res = (res << 8) | UInt32(b) }
+        return res
+    }
+
+    private static func readSmcTemp(conn: io_connect_t, keyStr: String) -> Float {
+        var inp = SMCKeyData()
+        var out = SMCKeyData()
+        inp.key = fourCC(keyStr)
+        inp.data8 = 9 // kSMCGetKeyInfo
+        var outSize = MemoryLayout<SMCKeyData>.stride
+        guard IOConnectCallStructMethod(conn, 2, &inp, outSize, &out, &outSize) == kIOReturnSuccess else {
+            return -1
+        }
+        let dataSize = out.keyInfo.dataSize
+        let dataType = out.keyInfo.dataType
+        guard dataSize > 0 && dataSize <= 32 else { return -1 }
+
+        inp.keyInfo.dataSize = dataSize
+        inp.data8 = 5 // kSMCReadKey
+        out = SMCKeyData()
+        outSize = MemoryLayout<SMCKeyData>.stride
+        guard IOConnectCallStructMethod(conn, 2, &inp, outSize, &out, &outSize) == kIOReturnSuccess else {
+            return -1
+        }
+
+        let sp78 = fourCC("sp78")
+        let flt = fourCC("flt ")
+        var temp: Float = -1
+        if dataType == sp78 && dataSize == 2 {
+            let hi = Int8(bitPattern: out.bytes.0)
+            let lo = out.bytes.1
+            temp = Float(hi) + Float(lo) / 256.0
+        } else if dataType == flt && dataSize == 4 {
+            let bits = UInt32(out.bytes.0) | (UInt32(out.bytes.1) << 8) | (UInt32(out.bytes.2) << 16) | (UInt32(out.bytes.3) << 24)
+            temp = Float(bitPattern: bits)
+        }
+        return (temp >= 10.0 && temp <= 130.0) ? temp : -1
+    }
+
+    private static func readAppleSmc() -> (cpuC: Float, gpuC: Float) {
+        let svc = IOServiceGetMatchingService(0, IOServiceMatching("AppleSMC"))
+        guard svc != 0 else { return (-1, -1) }
+        defer { IOObjectRelease(svc) }
+
+        var conn: io_connect_t = 0
+        guard IOServiceOpen(svc, mach_task_self_, 0, &conn) == kIOReturnSuccess else {
+            return (-1, -1)
+        }
+        defer { IOServiceClose(conn) }
+
+        let cpuKeys = ["TC0P", "TC0D", "TC0E", "TC0F", "TC0H", "TCXC", "Tp01", "Tp05", "Tp09"]
+        let gpuKeys = ["TG0D", "TG0P", "TGDD", "Tg05", "Tg0D", "Tg0f"]
+
+        var cpuC: Float = -1
+        for k in cpuKeys {
+            let t = readSmcTemp(conn: conn, keyStr: k)
+            if t > 0 { cpuC = t; break }
+        }
+        var gpuC: Float = -1
+        for k in gpuKeys {
+            let t = readSmcTemp(conn: conn, keyStr: k)
+            if t > 0 { gpuC = t; break }
+        }
+        return (cpuC, gpuC)
     }
 }
