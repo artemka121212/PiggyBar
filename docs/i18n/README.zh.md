@@ -2,7 +2,7 @@
 
 # PiggyBar
 
-**轻量级 Windows 11 任务栏系统监控、像素宠物伙伴与任务栏控制中心**
+**轻量级任务栏/菜单栏系统监控、像素宠物与快捷控制工具（支持 Windows 11 和 macOS）**
 
 [English](../../README.md) | [Русский](README.ru.md) | **中文** | [Беларуская](README.be.md) | [Українська](README.uk.md) | [Polski](README.pl.md) | [Español](README.es.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Português](README.pt.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
@@ -14,40 +14,81 @@
 
 ---
 
-## 核心特性
+## 主要特性
 
-- **原生任务栏融合：** 直接嵌入 Windows 11 任务栏 (`Shell_TrayWnd`)，支持**统一右侧托盘**模式（时钟、输入法、网络状态、隐藏图标与滚轮调音）。
-- **实时硬件温度与传感器：** 显示 **CPU / RAM / GPU** 占用、**CPU 与 GPU 温度 (`°C`)**、功耗 (`W`)、频率 (`GHz`/`MHz`)、风扇转速 (`%`/`RPM`)、**显存 VRAM** 与磁盘剩余空间——无需管理员权限，通过 MSI Afterburner 共享内存 (`MAHMSharedMemory`) 与 NVIDIA `nvml.dll` 直接读取。
-- **11 种图表样式（含指针速度表）：** `波形`、`LED`、`进度条`、`数字`、`像素`、`弧表`、`矩阵`、`圆环`、`双显`、`脉冲` 与 **`速度表 (Speedo)`**。
-- **8 套配色主题：** `经典`、`赛博`、`黑客`、`北欧`、`日落`、`樱花`、`冬雪`、`极简`。
-- **12 只像素宠物 + 新年模式：** 小猪、猫咪、柯基、哈士奇、狐狸、白兔、小鸭等 12 只动态像素伙伴，支持圣诞树、飘雪、雪地和圣诞帽。
-- **完整的 Windows 11 任务栏控制：** 一键切换**开始菜单位置**（居左/居中）、**搜索栏样式**（隐藏/图标/搜索框/图标+文字）、**任务视图**、**小组件**、**自动隐藏**、**右键结束任务**与窗口合并，修改前自动 `.reg` 备份并支持一键恢复。
-- **拖拽排序 13 个模块：** 在面板内直接鼠标拖拽调整模块顺序，短按开关显示，自由调整间距 (`Gap`) 与横向偏移 (`Shift`)。
-- **12 种语言与本地化摸头彩蛋：** 每次点击“摸摸”都会触发符合当地文化与热梗的趣味台词。
-
-<img src="../../assets/pets-gallery.png" alt="12 只像素宠物" width="880" />
-<img src="../../assets/styles-and-themes.png" alt="主题与样式" width="880" />
-<img src="../../assets/multilingual-memes.png" alt="多语言彩蛋" width="880" />
+- **Windows 11 与 macOS：** 无缝嵌入 Windows 11 任务栏、支持 **任务栏上方悬浮（第二排）** 模式，或原生运行于 **macOS 菜单栏**。
+- **快捷控制面板：** 右键点击音量、电池、外设或网络即可快速静音/闭麦，并拖动调节音量、屏幕亮度和鼠标速度。
+- **实时硬件监控：** 显示 CPU、内存、GPU 负载与温度（`°C`）、功耗、频率、显存、风扇、磁盘空间、网速、延迟、VPN 国家与蓝牙外设电量——无需管理员权限（支持 NVIDIA、AMD、系统传感器及可选 MSI Afterburner）。
+- **11 种样式与 8 套配色：** 包含模拟速度表（**Speedo**）。
+- **12 只像素宠物 + 节日模式：** 随系统负载变化，支持 **12 种语言** 的本土趣味互动台词。
+- **拖拽构建器 + 任务栏 / Dock 管理：** 自由排序或开关模块，调节间距与偏移，并管理 Windows 11 任务栏或 macOS Dock（自动备份，一键还原）。
+- **零依赖、便携且注重隐私：** 无需安装 SDK，零遥测，完全可逆。
 
 ---
 
-## 快速开始
+## 截图预览
 
-### 方式一：直接下载预编译版本
-1. 前往 **[GitHub Releases](../../../../releases)** 下载最新 `PiggyBar-vX.Y.Z-win64.zip`。
-2. 解压到任意固定目录（例如 `C:\Tools\PiggyBar`）。
-3. 双击 **`Run-PiggyBar.cmd`** 便携运行，或双击 **`Install-PiggyBar.cmd`** 注册开机自启（含自动注册表备份）。
+### 快捷控制与悬浮模式
+<img src="../../assets/quick-controls.png" alt="快捷控制与悬浮模式" width="880" />
 
-### 方式二：零 SDK 从源码编译
+### 12 只像素宠物
+<img src="../../assets/pets-gallery.png" alt="像素宠物" width="880" />
+
+### 8 套配色与 11 种图表样式
+<img src="../../assets/styles-and-themes.png" alt="配色与样式" width="880" />
+
+### 12 种语言趣味互动
+<img src="../../assets/multilingual-memes.png" alt="多语言互动" width="880" />
+
+---
+
+## 安装指南
+
+### Windows 11
+
+**下载预编译版本：**
+1. 从 **[Releases](https://github.com/artemka121212/PiggyBar/releases)** 下载 `PiggyBar-win64-v1.1.0.zip` 并解压。
+2. 运行 **`Run-PiggyBar.cmd`**（便携体验）或 **`Install-PiggyBar.cmd`**（注册自启并自动备份）。
+
+**从源码构建（无需 SDK）：**
 ```powershell
 git clone https://github.com/artemka121212/PiggyBar.git
 cd PiggyBar
 .\Build-PiggyBar.ps1
 .\Install-PiggyBar.ps1
 ```
-> 使用 Windows 自带的 `.NET Framework 4.x` (`csc.exe`) 编译，无需安装 Visual Studio 或 .NET SDK。
 
-## 交互说明与卸载
-- **左键点击组件：** 打开/关闭控制面板；**左键点击宠物：** 摸摸互动；**中键：** 切换图表样式；**右键：** 快捷菜单；**音量处滚轮：** 调节音量。
-- **命令行参数：** `--studio`、`--taskbar`、`--quit`。
-- **隐私与卸载：** 零数据上报，所有配置保存在 `HKCU\Software\PiggyBar`；运行 **`Uninstall-PiggyBar.cmd`** 即可安全卸载并备份还原。
+### macOS
+
+原生 Swift / AppKit 应用，支持 macOS 12+（Apple Silicon 与 Intel），需安装 Xcode Command Line Tools（`xcode-select --install`）。详见 [macos/README.md](../../macos/README.md)。
+
+```bash
+cd macos
+chmod +x build_macos.sh install_macos.sh uninstall_macos.sh
+./install_macos.sh
+```
+
+---
+
+## 快捷操作
+
+| 操作 | 效果 |
+| :--- | :--- |
+| **左键点击** 监控区域 | 打开 / 关闭 **PiggyBar Studio** |
+| **左键点击** 宠物 | 抚摸宠物（爱心动画 + 本土趣味台词） |
+| **右键点击** 音量 / 电池 / 外设 / 网络 | 打开 **快捷控制**（音量、麦克风、亮度、鼠标速度） |
+| **右键点击** 监控区域 / 宠物 | 快捷菜单（样式、主题、宠物、悬浮模式、退出） |
+| **中键点击** 工具栏 | 切换全部 11 种图表样式 |
+| **滚轮滚动** 音量区域 | 平滑调节音量（`±4%`） |
+| **拖拽** Studio 模块按钮 | 实时排序（单击开关显示） |
+
+---
+
+## 卸载
+
+- **Windows：** 运行 **`Uninstall-PiggyBar.cmd`**（或 `.\Uninstall-PiggyBar.ps1 -RemoveSettings`）。
+- **macOS：** 运行 `./macos/uninstall_macos.sh`（加 `--remove-settings` 清除设置）。
+
+## 许可证
+
+[MIT License](../../LICENSE)

@@ -28,6 +28,27 @@ namespace PiggyBar
         [DllImport("user32.dll")]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
+        [DllImport("user32.dll")]
+        private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
+        private const int VK_LBUTTON = 0x01;
+        private const int VK_RBUTTON = 0x02;
+
         private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
 
         [STAThread]
@@ -103,8 +124,11 @@ namespace PiggyBar
             private readonly TelemetryService _telemetry;
             private readonly TaskbarWidget _widget;
             private readonly FlyoutStudio _flyout;
+            private readonly QuickFlyout _quickFlyout;
             private readonly NotifyIcon _trayIcon;
             private ContextMenuStrip _menu;
+            private ContextMenuStrip _stdMenu;
+            private ContextMenuStrip _activePopupMenu;
             private string _menuLang = "";
             private readonly System.Windows.Forms.Timer _animTimer;
             private readonly System.Windows.Forms.Timer _guardTimer;
@@ -113,6 +137,7 @@ namespace PiggyBar
             private int _petTicksRemaining = 0;
             private int _petPhase = 0;
             private Icon _currentIcon;
+            private DateTime _menuOpenedAt = DateTime.MinValue;
 
             public PiggyBarHost(uint wmOpenFlyout, uint wmQuit, bool openFlyoutOnStart, int startTab)
             {
@@ -134,6 +159,7 @@ namespace PiggyBar
 
                 string exePath = Application.ExecutablePath;
                 _flyout = new FlyoutStudio(_settings, _telemetry, exePath, OnSettingsChanged, PetThePig, Close);
+                _quickFlyout = new QuickFlyout(_settings, _telemetry, RenderFrame);
 
                 _menu = BuildContextMenu();
                 _currentIcon = PixelPigs.CreateTrayIcon(_settings.Pig);
@@ -156,10 +182,12 @@ namespace PiggyBar
                 _widget.LanguageClicked += SystemAudioPower.SwitchKeyboardLayout;
                 _widget.ClockClicked += SystemAudioPower.OpenNotificationsCalendar;
                 _widget.MiddleClicked += CycleStyle;
+                _widget.MenuDismissRequested += DismissMenu;
+                _widget.StandardRightClicked += HandleStandardRightClick;
                 _widget.RightClicked += delegate(Point pt)
                 {
                     RefreshContextMenuChecks();
-                    _menu.Show(pt);
+                    ShowPopupMenu(_menu, pt);
                 };
 
                 SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
@@ -175,7 +203,7 @@ namespace PiggyBar
                 Load += delegate
                 {
                     Hide();
-                    _widget.Attach();
+                    _widget.Attach(_settings.AboveTaskbar);
                     RenderFrame();
                     _animTimer.Start();
                     _guardTimer.Start();
@@ -190,7 +218,7 @@ namespace PiggyBar
             {
                 if (_wmTaskbarCreated != 0 && (uint)m.Msg == _wmTaskbarCreated)
                 {
-                    _widget.Attach();
+                    _widget.Attach(_settings.AboveTaskbar);
                     RenderFrame();
                 }
                 else if (_wmOpenFlyout != 0 && (uint)m.Msg == _wmOpenFlyout)
@@ -288,6 +316,186 @@ namespace PiggyBar
                 RenderFrame();
             }
 
+            private void DismissMenu()
+            {
+                if (_activePopupMenu != null && _activePopupMenu.Visible)
+                {
+                    _activePopupMenu.Close(ToolStripDropDownCloseReason.AppFocusChange);
+                }
+                if (_menu != null && _menu.Visible)
+                {
+                    _menu.Close(ToolStripDropDownCloseReason.AppFocusChange);
+                }
+                if (_stdMenu != null && _stdMenu.Visible)
+                {
+                    _stdMenu.Close(ToolStripDropDownCloseReason.AppFocusChange);
+                }
+                if (_quickFlyout != null && _quickFlyout.Visible)
+                {
+                    _quickFlyout.Hide();
+                }
+            }
+
+            private void ShowPopupMenu(ContextMenuStrip cm, Point pt)
+            {
+                if (cm == null) return;
+                DismissMenu();
+                _activePopupMenu = cm;
+                _menuOpenedAt = DateTime.UtcNow;
+                cm.Show(pt);
+                ForceMenuForeground(cm.Handle);
+            }
+
+            private static void ForceMenuForeground(IntPtr menuHandle)
+            {
+                if (menuHandle == IntPtr.Zero) return;
+                if (SetForegroundWindow(menuHandle)) return;
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero) return;
+                uint pid;
+                uint fgTid = GetWindowThreadProcessId(fg, out pid);
+                uint curTid = GetCurrentThreadId();
+                if (fgTid != 0 && fgTid != curTid)
+                {
+                    try
+                    {
+                        AttachThreadInput(curTid, fgTid, true);
+                        SetForegroundWindow(menuHandle);
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { AttachThreadInput(curTid, fgTid, false); } catch { }
+                    }
+                }
+            }
+
+            private static bool IsPointInsideMenuTree(ToolStripDropDown dd, Point screenPt)
+            {
+                if (dd == null || !dd.Visible) return false;
+                if (dd.Bounds.Contains(screenPt)) return true;
+                for (int i = 0; i < dd.Items.Count; i++)
+                {
+                    ToolStripMenuItem mi = dd.Items[i] as ToolStripMenuItem;
+                    if (mi != null && mi.HasDropDownItems && mi.DropDown != null && mi.DropDown.Visible)
+                    {
+                        if (IsPointInsideMenuTree(mi.DropDown, screenPt)) return true;
+                    }
+                }
+                return false;
+            }
+
+            private void HandleStandardRightClick(string kind, Point screenPt)
+            {
+                if (kind == "volume" || kind == "battery" || kind == "network" || (kind != null && kind.StartsWith("dev:")))
+                {
+                    DismissMenu();
+                    if (_flyout != null && _flyout.Visible) _flyout.Hide();
+                    _quickFlyout.ShowAt(_widget.GetScreenBounds(), screenPt, kind);
+                    return;
+                }
+
+                ContextMenuStrip cm = BuildStandardContextMenu(kind);
+                if (cm == null) return;
+                if (_stdMenu != null)
+                {
+                    try { _stdMenu.Dispose(); } catch { }
+                    _stdMenu = null;
+                }
+                _stdMenu = cm;
+                ShowPopupMenu(cm, screenPt);
+            }
+
+            private ContextMenuStrip BuildStandardContextMenu(string kind)
+            {
+                if (string.IsNullOrEmpty(kind)) return null;
+                LangPack lp = Localization.Get(_settings.Language);
+                bool ru = lp.Code == "ru" || lp.Code == "be" || lp.Code == "uk";
+                ContextMenuStrip cm = new ContextMenuStrip();
+
+                if (kind == "volume")
+                {
+                    cm.Items.Add(ru ? "Параметры звука" : "Sound settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:sound"); });
+                    cm.Items.Add(ru ? "Открыть микшер громкости" : "Open volume mixer", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:apps-volume"); });
+                    cm.Items.Add(ru ? "Классический микшер (SndVol)" : "Classic volume mixer (SndVol)", null, delegate { SystemAudioPower.LaunchShell("sndvol.exe", null); });
+                    cm.Items.Add(ru ? "Звуковые устройства (mmsys.cpl)" : "Sound devices (mmsys.cpl)", null, delegate { SystemAudioPower.LaunchShell("control.exe", "mmsys.cpl"); });
+                    cm.Items.Add(new ToolStripSeparator());
+                    cm.Items.Add(ru ? "Вкл / Выкл звук (Mute)" : "Mute / Unmute", null, delegate { ToggleVolumeMute(); });
+                    return cm;
+                }
+
+                if (kind.StartsWith("dev:"))
+                {
+                    string devKind = kind.Substring(4);
+                    if (string.Equals(devKind, "Mouse", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cm.Items.Add(ru ? "Параметры мыши" : "Mouse settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:mousetouchpad"); });
+                        cm.Items.Add(ru ? "Свойства мыши (main.cpl)" : "Mouse properties (main.cpl)", null, delegate { SystemAudioPower.LaunchShell("control.exe", "main.cpl"); });
+                    }
+                    else if (string.Equals(devKind, "Keyboard", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cm.Items.Add(ru ? "Параметры ввода и клавиатуры" : "Typing & keyboard settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:typing"); });
+                        cm.Items.Add(ru ? "Свойства клавиатуры" : "Keyboard properties", null, delegate { SystemAudioPower.LaunchShell("control.exe", "main.cpl keyboard"); });
+                    }
+                    else if (string.Equals(devKind, "Headset", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cm.Items.Add(ru ? "Параметры звука" : "Sound settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:sound"); });
+                        cm.Items.Add(ru ? "Звуковые устройства (mmsys.cpl)" : "Sound devices (mmsys.cpl)", null, delegate { SystemAudioPower.LaunchShell("control.exe", "mmsys.cpl"); });
+                    }
+                    else if (string.Equals(devKind, "Gamepad", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cm.Items.Add(ru ? "Игровые контроллеры (joy.cpl)" : "Game controllers (joy.cpl)", null, delegate { SystemAudioPower.LaunchShell("control.exe", "joy.cpl"); });
+                    }
+                    cm.Items.Add(ru ? "Bluetooth и устройства" : "Bluetooth & devices", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:bluetooth"); });
+                    cm.Items.Add(new ToolStripSeparator());
+                    cm.Items.Add(ru ? "Обновить заряд устройств" : "Refresh peripherals", null, delegate { _telemetry.RequestDevicesRefresh(); });
+                    return cm;
+                }
+
+                if (kind == "battery")
+                {
+                    cm.Items.Add(ru ? "Питание и батарея" : "Power & battery settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:powersleep"); });
+                    cm.Items.Add(ru ? "Электропитание (powercfg.cpl)" : "Power Options (powercfg.cpl)", null, delegate { SystemAudioPower.LaunchShell("control.exe", "powercfg.cpl"); });
+                    cm.Items.Add(ru ? "Центр мобильности Windows" : "Windows Mobility Center", null, delegate { SystemAudioPower.LaunchShell("mblctr.exe", null); });
+                    cm.Items.Add(ru ? "Параметры экрана" : "Display settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:display"); });
+                    return cm;
+                }
+
+                if (kind == "tray")
+                {
+                    cm.Items.Add(ru ? "Параметры панели задач" : "Taskbar settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:taskbar"); });
+                    cm.Items.Add(ru ? "Диспетчер задач" : "Task Manager", null, delegate { SystemAudioPower.LaunchShell("taskmgr.exe", null); });
+                    return cm;
+                }
+
+                if (kind == "network")
+                {
+                    cm.Items.Add(ru ? "Параметры сети и Интернета" : "Network & internet settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:network"); });
+                    cm.Items.Add(ru ? "Сетевые подключения (ncpa.cpl)" : "Network Connections (ncpa.cpl)", null, delegate { SystemAudioPower.LaunchShell("control.exe", "ncpa.cpl"); });
+                    return cm;
+                }
+
+                if (kind == "language")
+                {
+                    cm.Items.Add(ru ? "Параметры языка и региона" : "Language && region settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:regionlanguage"); });
+                    cm.Items.Add(ru ? "Параметры ввода" : "Typing settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:typing"); });
+                    cm.Items.Add(new ToolStripSeparator());
+                    cm.Items.Add(ru ? "Сменить раскладку" : "Switch keyboard layout", null, delegate { SystemAudioPower.SwitchKeyboardLayout(); });
+                    return cm;
+                }
+
+                if (kind == "clock")
+                {
+                    cm.Items.Add(ru ? "Настроить дату и время" : "Adjust date and time", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:dateandtime"); });
+                    cm.Items.Add(ru ? "Дата и время (timedate.cpl)" : "Date and Time (timedate.cpl)", null, delegate { SystemAudioPower.LaunchShell("control.exe", "timedate.cpl"); });
+                    cm.Items.Add(ru ? "Параметры уведомлений" : "Notification settings", null, delegate { SystemAudioPower.OpenWindowsSettings("ms-settings:notifications"); });
+                    return cm;
+                }
+
+                cm.Dispose();
+                return null;
+            }
+
             private void ToggleFlyout(int tab)
             {
                 if (_flyout.Visible)
@@ -302,6 +510,15 @@ namespace PiggyBar
 
             private void OnAnimTick(object sender, EventArgs e)
             {
+                if (_activePopupMenu != null && _activePopupMenu.Visible && (DateTime.UtcNow - _menuOpenedAt).TotalMilliseconds > 180)
+                {
+                    bool mouseDown = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
+                                     ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
+                    if (mouseDown && !IsPointInsideMenuTree(_activePopupMenu, Cursor.Position))
+                    {
+                        DismissMenu();
+                    }
+                }
                 _animTick++;
                 if (_petTicksRemaining > 0)
                 {
@@ -315,7 +532,7 @@ namespace PiggyBar
             {
                 if (!_widget.IsAlive)
                 {
-                    _widget.Attach();
+                    _widget.Attach(_settings.AboveTaskbar);
                 }
                 else
                 {
@@ -351,6 +568,7 @@ namespace PiggyBar
                 bool petted = _petTicksRemaining > 0;
                 _widget.RenderAndPosition(_settings, snap, _animTick, petted, _petPhase);
                 _flyout.UpdateState(snap, _animTick, petted, _petPhase);
+                if (_quickFlyout != null) _quickFlyout.UpdateState(snap);
             }
 
             private ContextMenuStrip BuildContextMenu()
@@ -363,10 +581,10 @@ namespace PiggyBar
                 ToolStripMenuItem studioItem = new ToolStripMenuItem(lp.MenuOpenStudio, null, delegate { OpenFlyoutTab(0); });
                 studioItem.Font = new Font(studioItem.Font, FontStyle.Bold);
                 cm.Items.Add(studioItem);
-                cm.Items.Add(ru ? "Панель Win11 и модули (Пуск / Поиск)" : "Win11 Taskbar & Modules (Start / Search)", null, delegate { OpenFlyoutTab(1); });
+                cm.Items.Add(ru ? "Панель Win11 и модули (Пуск / Поиск)" : "Win11 Taskbar && Modules (Start / Search)", null, delegate { OpenFlyoutTab(1); });
                 cm.Items.Add(lp.MenuPetCompanion, null, delegate { PetThePig(); });
                 cm.Items.Add(lp.MenuRefreshDevices, null, delegate { _telemetry.RequestDevicesRefresh(); });
-                ToolStripMenuItem nyItem = new ToolStripMenuItem(lp.MenuNewYear, null, delegate
+                ToolStripMenuItem nyItem = new ToolStripMenuItem(EscMnemonic(lp.MenuNewYear), null, delegate
                 {
                     _settings.NewYearMode = !_settings.NewYearMode;
                     _settings.Save();
@@ -437,9 +655,19 @@ namespace PiggyBar
                 cm.Items.Add(pigMenu);
 
                 cm.Items.Add(new ToolStripSeparator());
+                ToolStripMenuItem aboveItem = new ToolStripMenuItem(ru ? "Над панелью задач (2-й ряд)" : "Float Above Taskbar (2nd Row)", null, delegate
+                {
+                    _settings.AboveTaskbar = !_settings.AboveTaskbar;
+                    _settings.Save();
+                    RenderFrame();
+                });
+                aboveItem.Tag = "opt_above";
+                cm.Items.Add(aboveItem);
+
                 ToolStripMenuItem fullTrayItem = new ToolStripMenuItem(lp.MenuUnifiedTray, null, delegate
                 {
                     _settings.FullTrayMode = !_settings.FullTrayMode;
+                    if (_settings.FullTrayMode && _settings.AboveTaskbar) _settings.AboveTaskbar = false;
                     _settings.Save();
                     RenderFrame();
                 });
@@ -454,12 +682,22 @@ namespace PiggyBar
                 return cm;
             }
 
+            private static string EscMnemonic(string text)
+            {
+                return string.IsNullOrEmpty(text) ? text : text.Replace("&", "&&");
+            }
+
             private void RefreshContextMenuChecks()
             {
                 for (int i = 0; i < _menu.Items.Count; i++)
                 {
                     ToolStripMenuItem parent = _menu.Items[i] as ToolStripMenuItem;
                     if (parent == null) continue;
+                    if (parent.Tag != null && parent.Tag.ToString() == "opt_above")
+                    {
+                        parent.Checked = _settings.AboveTaskbar;
+                        continue;
+                    }
                     if (parent.Tag != null && parent.Tag.ToString() == "opt_fulltray")
                     {
                         parent.Checked = _settings.FullTrayMode;
@@ -496,6 +734,7 @@ namespace PiggyBar
                     if (_animTimer != null) _animTimer.Dispose();
                     if (_guardTimer != null) _guardTimer.Dispose();
                     if (_flyout != null) _flyout.Dispose();
+                    if (_quickFlyout != null) _quickFlyout.Dispose();
                     if (_widget != null) _widget.Dispose();
                     if (_trayIcon != null)
                     {
@@ -503,6 +742,7 @@ namespace PiggyBar
                         _trayIcon.Dispose();
                     }
                     if (_currentIcon != null) _currentIcon.Dispose();
+                    if (_stdMenu != null) _stdMenu.Dispose();
                     if (_menu != null) _menu.Dispose();
                     if (_telemetry != null) _telemetry.Dispose();
                 }

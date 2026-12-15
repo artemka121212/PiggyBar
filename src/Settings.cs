@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Microsoft.Win32;
 
 namespace PiggyBar
@@ -72,6 +73,7 @@ namespace PiggyBar
         public bool ShowBattery = true;
         public bool ShowVolume = true;
         public bool FullTrayMode = true;
+        public bool AboveTaskbar = false;
         public bool ShowPillBg = false;
         public bool NewYearMode = true;
         public string Language = "en";
@@ -188,6 +190,7 @@ namespace PiggyBar
                         s.ShowBattery = ReadInt(k, "ShowBattery", 1) != 0;
                         s.ShowVolume = ReadInt(k, "ShowVolume", 1) != 0;
                         s.FullTrayMode = ReadInt(k, "FullTrayMode", 1) != 0;
+                        s.AboveTaskbar = ReadInt(k, "AboveTaskbar", 0) != 0;
                         s.ShowPillBg = ReadInt(k, "ShowPillBg", 0) != 0;
                         s.NewYearMode = ReadInt(k, "NewYearMode", 1) != 0;
                         object langObj = k.GetValue("Language");
@@ -234,6 +237,7 @@ namespace PiggyBar
                         k.SetValue("ShowBattery", ShowBattery ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("ShowVolume", ShowVolume ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("FullTrayMode", FullTrayMode ? 1 : 0, RegistryValueKind.DWord);
+                        k.SetValue("AboveTaskbar", AboveTaskbar ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("ShowPillBg", ShowPillBg ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("NewYearMode", NewYearMode ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("Language", Localization.NormalizeCode(Language), RegistryValueKind.String);
@@ -265,7 +269,7 @@ namespace PiggyBar
         {
             try
             {
-                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunPath, true))
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunPath))
                 {
                     if (k == null) return;
                     if (enable)
@@ -280,6 +284,20 @@ namespace PiggyBar
                 }
             }
             catch { }
+        }
+
+        private static string DetectDefaultLanguage()
+        {
+            try
+            {
+                string iso = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+                if (!string.IsNullOrEmpty(iso))
+                {
+                    return Localization.NormalizeCode(iso);
+                }
+            }
+            catch { }
+            return "en";
         }
 
         private static int ReadInt(RegistryKey k, string name, int def)

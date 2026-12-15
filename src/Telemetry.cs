@@ -210,6 +210,7 @@ namespace PiggyBar
         }
 
         private static readonly Guid GUID_DEVCLASS_BLUETOOTH = new Guid("e0cbf06c-cd8b-4647-bb8a-263b43f0f974");
+        private static readonly Guid GUID_DEVCLASS_HIDCLASS = new Guid("745a17a0-74d3-11d0-b6fe-00a0c90f57da");
         private static readonly DEVPROPKEY DEVPKEY_Device_FriendlyName = new DEVPROPKEY(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14);
         private static readonly DEVPROPKEY DEVPKEY_NAME = new DEVPROPKEY(new Guid("b725f130-47ef-101a-a5f1-02608c9eebac"), 10);
         private static readonly DEVPROPKEY DEVPKEY_Device_InstanceId = new DEVPROPKEY(new Guid("78c34fc8-104a-4aca-9ea4-524d52996e57"), 256);
@@ -463,6 +464,12 @@ namespace PiggyBar
         public void AdjustVolume(int deltaPercent)
         {
             SystemAudioPower.AdjustVolume(deltaPercent);
+            SampleAudio();
+        }
+
+        public void SetVolume(int percent)
+        {
+            SystemAudioPower.SetVolume(percent);
             SampleAudio();
         }
 
@@ -1235,11 +1242,14 @@ namespace PiggyBar
         {
             List<PeripheralBattery> parsed = new List<PeripheralBattery>();
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            DateTime nowUtc = DateTime.UtcNow;
 
-            Guid btGuid = GUID_DEVCLASS_BLUETOOTH;
-            IntPtr devInfoSet = SetupDiGetClassDevsW(ref btGuid, null, IntPtr.Zero, (uint)DIGCF_PRESENT);
-            if (devInfoSet != IntPtr.Zero && devInfoSet != new IntPtr(-1))
+            Guid[] classes = new Guid[] { GUID_DEVCLASS_BLUETOOTH, GUID_DEVCLASS_HIDCLASS };
+            for (int c = 0; c < classes.Length; c++)
             {
+                Guid clsGuid = classes[c];
+                IntPtr devInfoSet = SetupDiGetClassDevsW(ref clsGuid, null, IntPtr.Zero, (uint)DIGCF_PRESENT);
+                if (devInfoSet == IntPtr.Zero || devInfoSet == new IntPtr(-1)) continue;
                 try
                 {
                     uint index = 0;
@@ -1280,7 +1290,7 @@ namespace PiggyBar
                         d.Key = key;
                         d.Name = name.Trim();
                         d.Kind = DetectBtDeviceKind(category, d.Name);
-                        d.Via = instanceId.StartsWith("BTHLE", StringComparison.OrdinalIgnoreCase) ? "BLE" : "BT";
+                        d.Via = instanceId.IndexOf("BTHLE", StringComparison.OrdinalIgnoreCase) >= 0 ? "BLE" : "BT";
                         d.Percent = Math.Min(100, (int)battery.Value);
                         d.Connected = isConnected;
                         d.Asleep = !isConnected;
@@ -1288,6 +1298,7 @@ namespace PiggyBar
                         d.EstMinutesLeft = -1;
 
                         _lastKnownPct[d.Key] = d.Percent;
+                        _deviceCache[d.Key] = new CachedPeripheral { Device = d, LastSeenUtc = nowUtc };
                         parsed.Add(d);
                     }
                 }
@@ -1297,6 +1308,34 @@ namespace PiggyBar
                     SetupDiDestroyDeviceInfoList(devInfoSet);
                 }
             }
+
+            // Preserve sleeping Bluetooth devices for up to 30 minutes
+            List<string> expired = new List<string>();
+            foreach (KeyValuePair<string, CachedPeripheral> kv in _deviceCache)
+            {
+                if (seen.Contains(kv.Key)) continue;
+                if ((nowUtc - kv.Value.LastSeenUtc).TotalSeconds <= 1800.0)
+                {
+                    PeripheralBattery src = kv.Value.Device;
+                    PeripheralBattery ghost = new PeripheralBattery();
+                    ghost.Key = src.Key;
+                    ghost.Name = src.Name;
+                    ghost.Kind = src.Kind;
+                    ghost.Via = src.Via;
+                    ghost.Percent = src.Percent;
+                    ghost.LevelText = "";
+                    ghost.Charging = false;
+                    ghost.Asleep = true;
+                    ghost.Connected = true;
+                    ghost.EstMinutesLeft = src.EstMinutesLeft;
+                    parsed.Add(ghost);
+                }
+                else
+                {
+                    expired.Add(kv.Key);
+                }
+            }
+            for (int i = 0; i < expired.Count; i++) _deviceCache.Remove(expired[i]);
 
             parsed.Sort(delegate(PeripheralBattery a, PeripheralBattery b)
             {

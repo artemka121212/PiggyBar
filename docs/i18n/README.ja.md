@@ -2,7 +2,7 @@
 
 # PiggyBar
 
-**軽量 Windows 11 タスクバーシステムモニター・ドット絵ペット・タスクバー管理ツール**
+**Windows 11 & macOS 向けの軽量タスクバー／メニューバー監視ツール・ドット絵ペット・クイックコントロール**
 
 [English](../../README.md) | [Русский](README.ru.md) | [中文](README.zh.md) | [Беларуская](README.be.md) | [Українська](README.uk.md) | [Polski](README.pl.md) | [Español](README.es.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Português](README.pt.md) | **日本語** | [한국어](README.ko.md)
 
@@ -16,27 +16,79 @@
 
 ## 主な機能
 
-- **Windows 11 タスクバーネイティブ統合:** `Shell_TrayWnd` 内に直接描画。**統合ライトトレイ**（時計、入力言語、ネットワーク状態、隠れたアイコン、ホイール音量調整）に対応。
-- **リアルタイム温度＆ハードウェアセンサー:** **CPU / RAM / GPU** 使用率、温度 (`°C`)、消費電力 (`W`)、クロック (`GHz`/`MHz`)、ファン回転数 (`%`/`RPM`)、**VRAM**、ディスク空き容量を管理者権限なしで取得（MSI Afterburner 共有メモリ `MAHMSharedMemory` ＋ NVIDIA `nvml.dll`）。
-- **11 種類の表示スタイル（アナログ速度計対応）:** `波形`、`LED`、`バー`、`数字`、`ドット`、`アーク`、`行列`、`リング`、`デュアル`、`パルス`、**`速度計 (Speedo)`**。
-- **8 カラーテーマ＆12 種類のドット絵ペット＋冬（新年）モード:** ツリー、降る雪、サンタ帽付き。
-- **Windows 11 タスクバー完全コントロール:** **スタートボタン配置**（左揃え / 中央揃え）、**検索バー表示**（4 種類）、**タスクビュー**、**ウィジェット**、**自動で隠す**、**右クリックでタスクを終了**、ボタン結合、**13 モジュールのドラッグ＆ドロップ並び替え**、**間隔**＆**シフト調整**——変更前に自動で `.reg` バックアップを作成し、ワンクリックで復元可能。
-- **12 言語＆ご当地ネタの「なでる」リアクション！**
+- **Windows 11 & macOS 対応：** Windows 11 タスクバーへの統合、**タスクバー上部にフロート（2段目）** モード、および **macOS メニューバー** ネイティブ動作に対応。
+- **クイックコントロール：** 音量・バッテリー・デバイス・ネットワークを右クリックして、音量／マイクのミュートや音量・画面輝度・マウス速度をすぐ調整。
+- **リアルタイムハードウェア監視：** CPU・RAM・GPU 負荷、温度（`°C`）、消費電力、クロック、VRAM、ファン、空き容量、通信速度、Ping、VPN 国コード、Bluetooth 機器バッテリーを管理者権限なしで取得（NVIDIA、AMD、OS センサー、任意で MSI Afterburner）。
+- **11 スタイル & 8 カラーパレット：** アナログスピードメーター（**Speedo**）対応。
+- **12 種類のドット絵ペット + ウィンターモード：** **12 言語** のご当地セリフでリアクション。
+- **ドラッグ＆ドロップ構成 + タスクバー／Dock 管理：** モジュールの並べ替えや ON/OFF、Windows 11 タスクバー／macOS Dock の設定を自動バックアップ＆ワンクリック復元付きで管理。
+- **軽量・ポータブル・プライバシー重視：** 外部依存なし、テレメトリなし、完全復元可能。
 
-<img src="../../assets/pets-gallery.png" alt="12種類のペット" width="880" />
+---
+
+## スクリーンショット
+
+### クイックコントロール & フロートモード
+<img src="../../assets/quick-controls.png" alt="クイックコントロール" width="880" />
+
+### 12 種類のドット絵ペット
+<img src="../../assets/pets-gallery.png" alt="ペット一覧" width="880" />
+
+### 8 カラーパレット & 11 スタイル
 <img src="../../assets/styles-and-themes.png" alt="テーマとスタイル" width="880" />
+
+### 12 言語のリアクション
 <img src="../../assets/multilingual-memes.png" alt="多言語リアクション" width="880" />
 
 ---
 
-## インストールと使い方
+## インストール
 
-1. **[Releases](../../../../releases)** からビルド済み ZIP をダウンロードするか、SDK なしでソースからビルドします：
+### Windows 11
+
+**リリース版：**
+1. **[Releases](https://github.com/artemka121212/PiggyBar/releases)** から `PiggyBar-win64-v1.1.0.zip` をダウンロードして展開。
+2. **`Run-PiggyBar.cmd`**（ポータブル起動）または **`Install-PiggyBar.cmd`**（自動起動登録＋バックアップ）を実行。
+
+**ソースからビルド（SDK 不要）：**
 ```powershell
 git clone https://github.com/artemka121212/PiggyBar.git
 cd PiggyBar
 .\Build-PiggyBar.ps1
 .\Install-PiggyBar.ps1
 ```
-2. ポータブル起動: **`Run-PiggyBar.cmd`** ／ バックアップ付きアンインストール: **`Uninstall-PiggyBar.cmd`**。
-3. **操作:** 左クリック（メニュー開閉・ペットをなでる）、中クリック（スタイル切替）、右クリック（コンテキストメニュー）、音量上でホイール（音量調整）。CLI: `--studio`, `--taskbar`, `--quit`。
+
+### macOS
+
+macOS 12+ 向けネイティブ Swift / AppKit アプリ（Apple Silicon & Intel 対応）。Xcode Command Line Tools（`xcode-select --install`）が必要です。詳細は [macos/README.md](../../macos/README.md) を参照。
+
+```bash
+cd macos
+chmod +x build_macos.sh install_macos.sh uninstall_macos.sh
+./install_macos.sh
+```
+
+---
+
+## 操作方法
+
+| 操作 | 動作 |
+| :--- | :--- |
+| メトリクスを **左クリック** | **PiggyBar Studio** を開く／閉じる |
+| ペットを **左クリック** | なでる（ハート演出＋セリフ） |
+| 音量／バッテリー／デバイス／ネットワークを **右クリック** | **クイックコントロール** を開く（音量・マイク・輝度・マウス） |
+| メトリクス／ペットを **右クリック** | メニュー（スタイル・テーマ・ペット・フロート・終了） |
+| バーを **中クリック** | 11 種類のグラフスタイルを切り替え |
+| 音量上で **スクロール** | 音量を調整（`±4%`） |
+| Studio でモジュールを **ドラッグ** | 順序変更（クリックで ON/OFF） |
+
+---
+
+## アンインストール
+
+- **Windows：** **`Uninstall-PiggyBar.cmd`** を実行（設定も削除する場合は `.\Uninstall-PiggyBar.ps1 -RemoveSettings`）。
+- **macOS：** `./macos/uninstall_macos.sh` を実行（設定も削除する場合は `--remove-settings`）。
+
+## ライセンス
+
+[MIT License](../../LICENSE)

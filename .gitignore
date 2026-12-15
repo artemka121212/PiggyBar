@@ -9,6 +9,11 @@ logs/
 *.reg
 *.log
 
+# macOS build artifacts
+macos/build/
+*.app/
+.DS_Store
+
 # IDE & temp files
 .vs/
 bin/

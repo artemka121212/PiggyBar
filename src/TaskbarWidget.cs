@@ -15,7 +15,10 @@ namespace PiggyBar
         private const string WindowClassName = "PiggyBarWidget";
 
         private const int WS_CHILD = 0x40000000;
+        private const int WS_POPUP = unchecked((int)0x80000000);
         private const int WS_CLIPSIBLINGS = 0x04000000;
+        private const int WS_EX_TOPMOST = 0x00000008;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_LAYERED = 0x00080000;
         private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int WS_EX_LAYOUTRTL = 0x00400000;
@@ -23,8 +26,11 @@ namespace PiggyBar
 
         private const int WM_MOUSEMOVE = 0x0200;
         private const int WM_MOUSELEAVE = 0x02A3;
+        private const int WM_LBUTTONDOWN = 0x0201;
         private const int WM_LBUTTONUP = 0x0202;
+        private const int WM_RBUTTONDOWN = 0x0204;
         private const int WM_RBUTTONUP = 0x0205;
+        private const int WM_MBUTTONDOWN = 0x0207;
         private const int WM_MBUTTONUP = 0x0208;
         private const int WM_MOUSEWHEEL = 0x020A;
         private const int WM_MOUSEACTIVATE = 0x0021;
@@ -41,6 +47,7 @@ namespace PiggyBar
         private const int IDC_ARROW = 32512;
 
         private static readonly IntPtr HWND_TOP = IntPtr.Zero;
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
         private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -182,12 +189,15 @@ namespace PiggyBar
         private int _hoverX = -1;
         private bool _lightTheme;
         private bool _lastFullTrayMode = true;
+        private bool _attachedAboveMode = false;
         private Color _sampledBg = Color.FromArgb(255, 25, 29, 38);
         private DateTime _lastBgSample = DateTime.MinValue;
         private int _width = 180;
         private int _height = 48;
         private int _lastLeft = -9999;
+        private int _lastTop = -9999;
         private int _lastWidth = -1;
+        private int _lastHeight = -1;
         private int _pigZoneStartX = -1;
         private int _pigZoneEndX = -1;
         private int _treeZoneStartX = -1;
@@ -203,6 +213,16 @@ namespace PiggyBar
         private int _clockZoneStartX = -1;
         private int _clockZoneEndX = -1;
 
+        private sealed class ZoneRange
+        {
+            public int StartX;
+            public int EndX;
+            public string Kind;
+        }
+
+        private readonly List<ZoneRange> _standardRightZones = new List<ZoneRange>();
+        private readonly List<ZoneRange> _piggyMenuZones = new List<ZoneRange>();
+
         public event Action PigClicked;
         public event Action MetricsClicked;
         public event Action VolumeClicked;
@@ -213,6 +233,8 @@ namespace PiggyBar
         public event Action ClockClicked;
         public event Action MiddleClicked;
         public event Action<Point> RightClicked;
+        public event Action<string, Point> StandardRightClicked;
+        public event Action MenuDismissRequested;
 
         public IntPtr Handle { get { return _hwnd; } }
 
@@ -252,7 +274,13 @@ namespace PiggyBar
 
         public bool Attach()
         {
+            return Attach(_attachedAboveMode);
+        }
+
+        public bool Attach(bool aboveTaskbar)
+        {
             Detach();
+            _attachedAboveMode = aboveTaskbar;
             _taskbar = FindWindowW("Shell_TrayWnd", null);
             if (_taskbar == IntPtr.Zero || FindWindowExW(_taskbar, IntPtr.Zero, "TrayNotifyWnd", null) == IntPtr.Zero)
             {
@@ -287,13 +315,26 @@ namespace PiggyBar
                 if (!_classRegistered) return false;
             }
 
-            _hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_NOACTIVATE,
-                WindowClassName,
-                "PiggyBarWidget",
-                WS_CHILD | WS_CLIPSIBLINGS,
-                0, 0, 1, tb.Bottom - tb.Top,
-                _taskbar, IntPtr.Zero, hInst, IntPtr.Zero);
+            if (aboveTaskbar)
+            {
+                _hwnd = CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                    WindowClassName,
+                    "PiggyBarWidget",
+                    WS_POPUP,
+                    0, 0, 1, Px(44),
+                    IntPtr.Zero, IntPtr.Zero, hInst, IntPtr.Zero);
+            }
+            else
+            {
+                _hwnd = CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_NOACTIVATE,
+                    WindowClassName,
+                    "PiggyBarWidget",
+                    WS_CHILD | WS_CLIPSIBLINGS,
+                    0, 0, 1, tb.Bottom - tb.Top,
+                    _taskbar, IntPtr.Zero, hInst, IntPtr.Zero);
+            }
 
             if (_hwnd == IntPtr.Zero)
             {
@@ -315,7 +356,9 @@ namespace PiggyBar
             _taskbar = IntPtr.Zero;
             _hover = false;
             _lastLeft = -9999;
+            _lastTop = -9999;
             _lastWidth = -1;
+            _lastHeight = -1;
         }
 
         public void RefreshTheme()
@@ -358,6 +401,12 @@ namespace PiggyBar
                 case WM_MOUSELEAVE:
                     _hover = false;
                     _hoverX = -1;
+                    return IntPtr.Zero;
+
+                case WM_LBUTTONDOWN:
+                case WM_MBUTTONDOWN:
+                case WM_RBUTTONDOWN:
+                    if (MenuDismissRequested != null) MenuDismissRequested();
                     return IntPtr.Zero;
 
                 case WM_LBUTTONUP:
@@ -414,8 +463,26 @@ namespace PiggyBar
 
                 case WM_RBUTTONUP:
                 {
+                    int x = (short)(lParam.ToInt32() & 0xFFFF);
                     Point screenPt = Cursor.Position;
-                    if (RightClicked != null) RightClicked(screenPt);
+                    for (int i = 0; i < _standardRightZones.Count; i++)
+                    {
+                        ZoneRange z = _standardRightZones[i];
+                        if (x >= z.StartX && x <= z.EndX)
+                        {
+                            if (StandardRightClicked != null) StandardRightClicked(z.Kind, screenPt);
+                            return IntPtr.Zero;
+                        }
+                    }
+                    for (int i = 0; i < _piggyMenuZones.Count; i++)
+                    {
+                        ZoneRange z = _piggyMenuZones[i];
+                        if (x >= z.StartX && x <= z.EndX)
+                        {
+                            if (RightClicked != null) RightClicked(screenPt);
+                            return IntPtr.Zero;
+                        }
+                    }
                     return IntPtr.Zero;
                 }
 
@@ -427,21 +494,26 @@ namespace PiggyBar
 
         public void RenderAndPosition(AppSettings settings, TelemetrySnapshot snap, int animTick, bool isPetted, int petPhase)
         {
+            if (settings.AboveTaskbar != _attachedAboveMode)
+            {
+                Attach(settings.AboveTaskbar);
+            }
             if (!IsAlive) return;
 
             RECT barClient;
             GetClientRect(_taskbar, out barClient);
-            int H = Math.Max(32, barClient.Bottom - barClient.Top);
+            bool above = _attachedAboveMode;
+            int H = above ? Px(44) : Math.Max(32, barClient.Bottom - barClient.Top);
             _height = H;
-            bool fullTray = settings.FullTrayMode;
+            bool fullTray = !above && settings.FullTrayMode;
             _lastFullTrayMode = fullTray;
 
             int fadeW = fullTray ? Px(18) : 0;
             int padX = Px(10);
-            int rightPad = fullTray ? Px(10) : (settings.ShowPillBg ? Px(10) : Px(12));
+            int rightPad = fullTray ? Px(10) : ((above || settings.ShowPillBg) ? Px(10) : Px(12));
             int gap = Px(Math.Max(4, Math.Min(28, settings.ModuleGap)));
             int metricW = (settings.Style == BarStyle.Speedo) ? Px(52) : Px(48);
-            int tempW = Px(52);
+            int tempW = Px(38);
             int netW = Px(56);
             int pingW = Px(46);
             int vpnW = Px(42);
@@ -473,8 +545,8 @@ namespace PiggyBar
             int sysDivW = Px(14);
             int chevW = Px(26);
             int netIconW = Px(28);
-            int langW = Px(42);
-            int clockW = Px(74);
+            int langW = Px(30);
+            int clockW = Px(88);
             int sysGap = Px(7);
             int trayBlockW = chevW + sysGap + netIconW + sysGap + langW + sysGap + clockW;
 
@@ -595,14 +667,14 @@ namespace PiggyBar
                             g.DrawLine(topPen, fadeW, 0, _width, 0);
                         }
                     }
-                    else if (settings.ShowPillBg)
+                    else if (above || settings.ShowPillBg)
                     {
                         Color bg = _lightTheme
-                            ? Color.FromArgb(_hover ? 245 : 230, 245, 247, 252)
-                            : Color.FromArgb(_hover ? 242 : 226, pal.StudioBgTop.R, pal.StudioBgTop.G, pal.StudioBgTop.B);
+                            ? Color.FromArgb(_hover ? 248 : 238, 245, 247, 252)
+                            : Color.FromArgb(_hover ? 246 : 236, pal.StudioBgTop.R, pal.StudioBgTop.G, pal.StudioBgTop.B);
                         Color border = _lightTheme
-                            ? Color.FromArgb(_hover ? 52 : 28, 15, 23, 42)
-                            : Color.FromArgb(_hover ? 110 : 62, pal.StudioAccent.R, pal.StudioAccent.G, pal.StudioAccent.B);
+                            ? Color.FromArgb(_hover ? 58 : 34, 15, 23, 42)
+                            : Color.FromArgb(_hover ? 120 : 72, pal.StudioAccent.R, pal.StudioAccent.G, pal.StudioAccent.B);
                         FillRoundRect(g, pillRect, radius, bg);
                         DrawRoundRect(g, pillRect, radius, border, 1f);
                     }
@@ -643,6 +715,8 @@ namespace PiggyBar
                     _langZoneEndX = -1;
                     _clockZoneStartX = -1;
                     _clockZoneEndX = -1;
+                    _standardRightZones.Clear();
+                    _piggyMenuZones.Clear();
 
                     PigMood mood = PixelPigs.ComputeMood(snap.CpuPct, snap.GpuPct, isPetted);
                     int spriteH = PixelPigs.GetLogicalHeight() * pigScale;
@@ -729,34 +803,41 @@ namespace PiggyBar
                                 g.SmoothingMode = SmoothingMode.AntiAlias;
                                 _treeZoneStartX = mx - Px(2);
                                 _treeZoneEndX = mx + mw + Px(2);
+                                _piggyMenuZones.Add(new ZoneRange { StartX = (i == 0 ? 0 : mx - Px(6)), EndX = mx + mw + Px(6), Kind = "piggy" });
                             }
                             else if (id == "pet")
                             {
                                 g.SmoothingMode = SmoothingMode.None;
                                 PixelPigs.DrawPig(plot, mx, spriteY, pigScale, settings.Pig, mood, animTick, isPetted, petPhase, settings.NewYearMode);
                                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                                _piggyMenuZones.Add(new ZoneRange { StartX = (i == 0 ? 0 : mx - Px(6)), EndX = mx + mw + Px(6), Kind = "piggy" });
                                 _pigZoneStartX = mx - Px(2);
                                 _pigZoneEndX = mx + mw + Px(2);
                             }
                             else if (id == "cpu")
                             {
                                 DrawMetricColumn(g, mx, H, mw, "CPU", snap.CpuPct, snap.CpuHistory, settings.Style, lblFont, valFont, lblCol, pal.Cpu, pal, animTick);
+                                _piggyMenuZones.Add(new ZoneRange { StartX = (i == 0 ? 0 : mx - Px(6)), EndX = mx + mw + Px(6), Kind = "piggy" });
                             }
                             else if (id == "ram")
                             {
                                 DrawMetricColumn(g, mx, H, mw, "RAM", snap.RamPct, snap.RamHistory, settings.Style, lblFont, valFont, lblCol, pal.Ram, pal, animTick);
+                                _piggyMenuZones.Add(new ZoneRange { StartX = (i == 0 ? 0 : mx - Px(6)), EndX = mx + mw + Px(6), Kind = "piggy" });
                             }
                             else if (id == "gpu")
                             {
                                 DrawMetricColumn(g, mx, H, mw, "GPU", snap.GpuPct, snap.GpuHistory, settings.Style, lblFont, valFont, lblCol, pal.Gpu, pal, animTick);
+                                _piggyMenuZones.Add(new ZoneRange { StartX = (i == 0 ? 0 : mx - Px(6)), EndX = mx + mw + Px(6), Kind = "piggy" });
                             }
                             else if (id == "temp")
                             {
                                 DrawTempColumn(g, mx, H, mw, snap.CpuTempC, snap.GpuTempC, lblFont, badgeFont, lblCol, pal);
+                                _piggyMenuZones.Add(new ZoneRange { StartX = (i == 0 ? 0 : mx - Px(6)), EndX = mx + mw + Px(6), Kind = "piggy" });
                             }
                             else if (id == "net")
                             {
                                 DrawTextColumn(g, mx, H, mw, "NET", TelemetryService.FormatSpeed(snap.NetDownBps + snap.NetUpBps), lblFont, valFont, lblCol, pal.Net);
+                                _piggyMenuZones.Add(new ZoneRange { StartX = (i == 0 ? 0 : mx - Px(6)), EndX = mx + mw + Px(6), Kind = "piggy" });
                             }
                             else if (id == "ping")
                             {
@@ -765,10 +846,12 @@ namespace PiggyBar
                                     : (snap.PingMs <= 50 ? pal.Vpn
                                     : (snap.PingMs <= 110 ? pal.Warn : pal.Hot));
                                 DrawTextColumn(g, mx, H, mw, "PING", pText, lblFont, valFont, lblCol, pCol);
+                                _piggyMenuZones.Add(new ZoneRange { StartX = (i == 0 ? 0 : mx - Px(6)), EndX = mx + mw + Px(6), Kind = "piggy" });
                             }
                             else if (id == "vpn")
                             {
                                 DrawVpnBadge(g, mx, H, mw, snap.VpnUp, snap.VpnCountry, badgeFont, lblFont, pal);
+                                _piggyMenuZones.Add(new ZoneRange { StartX = (i == 0 ? 0 : mx - Px(6)), EndX = mx + mw + Px(6), Kind = "piggy" });
                             }
                             else if (id == "devices" && devWidths != null)
                             {
@@ -776,13 +859,23 @@ namespace PiggyBar
                                 for (int d = 0; d < snap.Devices.Count; d++)
                                 {
                                     if (d > 0) dx += devGap;
-                                    DrawDeviceItem(g, dx, H, devWidths[d], snap.Devices[d], devIconFont, boltFont, devValFont);
-                                    dx += devWidths[d];
+                                    int dw = devWidths[d];
+                                    DrawZoneHover(g, dx - Px(3), H, dw + Px(6), dx, dx + dw);
+                                    DrawDeviceItem(g, dx, H, dw, snap.Devices[d], devIconFont, boltFont, devValFont);
+                                    _standardRightZones.Add(new ZoneRange
+                                    {
+                                        StartX = dx - Px(4),
+                                        EndX = dx + dw + Px(4),
+                                        Kind = "dev:" + (snap.Devices[d].Kind ?? "")
+                                    });
+                                    dx += dw;
                                 }
                             }
                             else if (id == "battery")
                             {
+                                DrawZoneHover(g, mx - Px(3), H, mw + Px(6), mx, mx + mw);
                                 DrawLaptopBatteryItem(g, mx, H, mw, snap.BatteryPct, snap.BatteryCharging, devIconFont, boltFont, devValFont);
+                                _standardRightZones.Add(new ZoneRange { StartX = mx - Px(4), EndX = mx + mw + Px(4), Kind = "battery" });
                             }
                             else if (id == "volume")
                             {
@@ -790,6 +883,7 @@ namespace PiggyBar
                                 _volZoneEndX = mx + mw;
                                 DrawZoneHover(g, mx - Px(3), H, mw + Px(6), _volZoneStartX, _volZoneEndX);
                                 DrawVolumeItem(g, mx, H, mw, snap.VolumePct, snap.VolumeMuted, devIconFont, devValFont, pal);
+                                _standardRightZones.Add(new ZoneRange { StartX = mx - Px(4), EndX = mx + mw + Px(4), Kind = "volume" });
                             }
                             else if (id == "tray")
                             {
@@ -797,6 +891,7 @@ namespace PiggyBar
                                 // 1. Hidden tray overflow chevron (^)
                                 _trayZoneStartX = tx;
                                 _trayZoneEndX = tx + chevW;
+                                _standardRightZones.Add(new ZoneRange { StartX = _trayZoneStartX - Px(2), EndX = _trayZoneEndX + Px(2), Kind = "tray" });
                                 bool chevHov = (_hover && _hoverX >= _trayZoneStartX && _hoverX <= _trayZoneEndX);
                                 int bh = Px(22);
                                 int by = (H - bh) / 2;
@@ -815,6 +910,7 @@ namespace PiggyBar
                                 // 2. Network icon
                                 _netZoneStartX = tx;
                                 _netZoneEndX = tx + netIconW;
+                                _standardRightZones.Add(new ZoneRange { StartX = _netZoneStartX - Px(2), EndX = _netZoneEndX + Px(2), Kind = "network" });
                                 DrawZoneHover(g, tx - Px(2), H, netIconW + Px(4), _netZoneStartX, _netZoneEndX);
                                 string netGlyph = !snap.NetConnected ? "\uF384" : (snap.NetIsWifi ? "\uE701" : "\uE839");
                                 Color netAccent = snap.NetConnected
@@ -826,42 +922,28 @@ namespace PiggyBar
                                 FillRoundRect(g, new Rectangle(tx + Px(3), netBarY, netIconW - Px(6), netBarH), 1, netAccent);
                                 tx += netIconW + sysGap;
 
-                                // 3. Keyboard input language badge
+                                // 3. Keyboard input language (clean text, hover-only highlight)
                                 _langZoneStartX = tx;
                                 _langZoneEndX = tx + langW;
-                                bool langHov = (_hover && _hoverX >= _langZoneStartX && _hoverX <= _langZoneEndX);
+                                _standardRightZones.Add(new ZoneRange { StartX = _langZoneStartX - Px(2), EndX = _langZoneEndX + Px(2), Kind = "language" });
+                                DrawZoneHover(g, tx - Px(2), H, langW + Px(4), _langZoneStartX, _langZoneEndX);
                                 string langText = SystemAudioPower.ReadInputLanguage();
-                                Color lBg = Color.FromArgb(langHov ? 68 : 44, pal.Lang.R, pal.Lang.G, pal.Lang.B);
-                                Color lBd = Color.FromArgb(langHov ? 195 : 145, pal.Lang.R, pal.Lang.G, pal.Lang.B);
-                                Color lFg = _lightTheme
-                                    ? Color.FromArgb(245, Math.Max(0, pal.Lang.R / 2), Math.Max(0, pal.Lang.G / 2), Math.Max(0, pal.Lang.B / 2))
-                                    : Color.FromArgb(245, Math.Min(255, pal.Lang.R + 48), Math.Min(255, pal.Lang.G + 32), Math.Min(255, pal.Lang.B + 20));
-                                Rectangle langRc = new Rectangle(tx, by, langW, bh);
-                                FillRoundRect(g, langRc, Px(6), lBg);
-                                DrawRoundRect(g, langRc, Px(6), lBd, 1f);
-                                DrawCenteredText(g, langText, langFont, lFg, new RectangleF(tx, by + Px(1), langW, bh - Px(1)));
+                                DrawCenteredText(g, langText, langFont, fg, new RectangleF(tx, Px(6), langW, H - Px(12)));
                                 tx += langW + sysGap;
 
-                                // 4. Styled Clock & Date widget card
+                                // 4. Clean Clock & Date with ISO week number (no box, hover-only highlight)
                                 _clockZoneStartX = tx;
                                 _clockZoneEndX = tx + clockW;
-                                bool clkHov = (_hover && _hoverX >= _clockZoneStartX && _hoverX <= _clockZoneEndX);
-                                Rectangle clkRc = new Rectangle(tx, Px(4), clockW, H - Px(8));
-                                Color clkBg = _lightTheme
-                                    ? Color.FromArgb(clkHov ? 32 : 16, 0, 0, 0)
-                                    : Color.FromArgb(clkHov ? 38 : 20, 255, 255, 255);
-                                Color clkBd = _lightTheme
-                                    ? Color.FromArgb(clkHov ? 54 : 28, 0, 0, 0)
-                                    : Color.FromArgb(clkHov ? 72 : 34, 255, 255, 255);
-                                FillRoundRect(g, clkRc, Px(7), clkBg);
-                                DrawRoundRect(g, clkRc, Px(7), clkBd, 1f);
+                                _standardRightZones.Add(new ZoneRange { StartX = _clockZoneStartX - Px(2), EndX = _clockZoneEndX + Px(2), Kind = "clock" });
+                                DrawZoneHover(g, tx - Px(2), H, clockW + Px(4), _clockZoneStartX, _clockZoneEndX);
 
                                 DateTime now = DateTime.Now;
                                 string dow = (lp != null && lp.DaysOfWeek != null && lp.DaysOfWeek.Length == 7)
                                     ? lp.DaysOfWeek[(int)now.DayOfWeek]
                                     : GetShortEnDayOfWeek(now.DayOfWeek);
+                                int isoWeek = GetIsoWeekNumber(now);
                                 DrawCenteredText(g, now.ToString("HH:mm"), timeFont, fg, new RectangleF(tx, Px(5), clockW, Px(20)));
-                                DrawCenteredText(g, dow + " " + now.ToString("dd.MM"), dateFont, subFg, new RectangleF(tx, Px(24), clockW, Px(15)));
+                                DrawCenteredText(g, dow + " " + now.ToString("dd.MM") + " W" + isoWeek.ToString(), dateFont, subFg, new RectangleF(tx, Px(24), clockW, Px(15)));
                             }
                         }
 
@@ -891,24 +973,35 @@ namespace PiggyBar
             Reposition(settings.TaskbarOffset);
         }
 
+        private static int GetIsoWeekNumber(DateTime dt)
+        {
+            DayOfWeek day = System.Globalization.CultureInfo.InvariantCulture.Calendar.GetDayOfWeek(dt);
+            if (day >= DayOfWeek.Monday && day <= DayOfWeek.Wednesday)
+            {
+                dt = dt.AddDays(3);
+            }
+            return System.Globalization.CultureInfo.InvariantCulture.Calendar.GetWeekOfYear(
+                dt, System.Globalization.CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday);
+        }
+
         private void DrawTempColumn(Graphics g, int x, int H, int w, float cpuC, float gpuC, Font lblFont, Font valFont, Color lblCol, ThemePalette pal)
         {
             int topY = Px(6);
             int rowH = Px(18);
-            int labelW = Px(14);
+            int labelW = Px(11);
 
             // Row 1: CPU Temp
             Color cCol = cpuC >= 80f ? pal.Hot : (cpuC >= 64f ? pal.Warn : pal.Cpu);
             string cTxt = cpuC > 0f ? string.Format("{0:0}°", Math.Round(cpuC)) : "--";
             DrawLeftText(g, "C", lblFont, lblCol, new RectangleF(x, topY, labelW, rowH));
-            DrawRightText(g, cTxt, valFont, cCol, new RectangleF(x + labelW, topY, w - labelW, rowH));
+            DrawLeftText(g, cTxt, valFont, cCol, new RectangleF(x + labelW + Px(1), topY, w - labelW - Px(1), rowH));
 
             // Row 2: GPU Temp
             int botY = topY + rowH - Px(1);
             Color gCol = gpuC >= 76f ? pal.Hot : (gpuC >= 60f ? pal.Warn : pal.Gpu);
             string gTxt = gpuC > 0f ? string.Format("{0:0}°", Math.Round(gpuC)) : "--";
             DrawLeftText(g, "G", lblFont, lblCol, new RectangleF(x, botY, labelW, rowH));
-            DrawRightText(g, gTxt, valFont, gCol, new RectangleF(x + labelW, botY, w - labelW, rowH));
+            DrawLeftText(g, gTxt, valFont, gCol, new RectangleF(x + labelW + Px(1), botY, w - labelW - Px(1), rowH));
         }
 
         private static void DrawLeftText(Graphics g, string text, Font f, Color c, RectangleF rc)
@@ -1486,11 +1579,11 @@ namespace PiggyBar
 
             // Crisp icon glyph
             DrawTextLeft(g, GetDeviceGlyph(d.Kind), iconFont, fg, new RectangleF(curX, rowY + Px(1), Px(21), rowH));
-            curX += Px(20);
+            curX += Px(22);
 
             // Text (% or USB)
             string lbl = GetDeviceLabel(d);
-            int textW = w - Px(20) - (d.Charging ? Px(13) : 0);
+            int textW = w - Px(22) - (d.Charging ? Px(13) : 0);
             DrawTextLeft(g, lbl, valFont, low ? red : fg, new RectangleF(curX, rowY, textW + Px(4), rowH));
             curX += textW;
 
@@ -1530,10 +1623,10 @@ namespace PiggyBar
             int curX = x;
 
             DrawTextLeft(g, "\uE7F8", iconFont, charging ? charge : fg, new RectangleF(curX, rowY + Px(1), Px(21), rowH));
-            curX += Px(20);
+            curX += Px(22);
 
             string lbl = pct.ToString() + "%";
-            int textW = w - Px(20) - (charging ? Px(13) : 0);
+            int textW = w - Px(22) - (charging ? Px(13) : 0);
             DrawTextLeft(g, lbl, valFont, low ? red : fg, new RectangleF(curX, rowY, textW + Px(4), rowH));
             curX += textW;
 
@@ -1572,10 +1665,10 @@ namespace PiggyBar
 
             string glyph = (muted || pct == 0) ? "\uE74F" : (pct <= 33 ? "\uE993" : (pct <= 66 ? "\uE994" : "\uE995"));
             DrawTextLeft(g, glyph, iconFont, muted ? muteCol : fg, new RectangleF(curX, rowY + Px(1), Px(21), rowH));
-            curX += Px(20);
+            curX += Px(22);
 
             string lbl = muted ? "MUTE" : (pct.ToString() + "%");
-            int textW = w - Px(20);
+            int textW = w - Px(22);
             DrawTextLeft(g, lbl, valFont, muted ? muteCol : fg, new RectangleF(curX, rowY, textW + Px(4), rowH));
 
             int barH = Math.Max(3, Px(3));
@@ -1820,6 +1913,23 @@ namespace PiggyBar
             GetWindowRect(tray, out tr);
             GetWindowRect(_taskbar, out bar);
 
+            if (_attachedAboveMode)
+            {
+                int shift = Math.Max(0, customOffsetDp);
+                int topLeft = bar.Right - _width - Px(6) - Px(shift);
+                if (topLeft < bar.Left + Px(4)) topLeft = bar.Left + Px(4);
+                int topY = bar.Top - _height - Px(2);
+                if (topY < 0) topY = 0;
+
+                if (topLeft == _lastLeft && topY == _lastTop && _width == _lastWidth && _height == _lastHeight) return;
+                _lastLeft = topLeft;
+                _lastTop = topY;
+                _lastWidth = _width;
+                _lastHeight = _height;
+                SetWindowPos(_hwnd, HWND_TOPMOST, topLeft, topY, _width, _height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                return;
+            }
+
             int left;
             if (_lastFullTrayMode)
             {
@@ -1860,10 +1970,12 @@ namespace PiggyBar
             }
 
             bool covered = GetWindow(_hwnd, GW_HWNDPREV) != IntPtr.Zero;
-            if (!covered && left == _lastLeft && _width == _lastWidth) return;
+            if (!covered && left == _lastLeft && _width == _lastWidth && _height == _lastHeight) return;
 
             _lastLeft = left;
+            _lastTop = 0;
             _lastWidth = _width;
+            _lastHeight = _height;
             SetWindowPos(_hwnd, HWND_TOP, left, 0, _width, _height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
 

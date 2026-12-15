@@ -40,6 +40,7 @@ $argsList = @(
     "/r:System.dll",
     "/r:System.Core.dll",
     "/r:System.Drawing.dll",
+    "/r:System.Management.dll",
     "/r:System.Windows.Forms.dll",
     "/r:System.Web.Extensions.dll"
 ) + $sources

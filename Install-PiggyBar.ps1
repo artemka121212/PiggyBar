@@ -1,21 +1,42 @@
 <#
 .SYNOPSIS
-    Builds (if needed), backs up HKCU Run, registers autostart, and launches PiggyBar.
+    Install, register HKCU autostart (with pre-change backup), and launch PiggyBar.
 #>
 [CmdletBinding()]
 param(
     [switch]$NoAutostart,
-    [switch]$Rebuild,
-    [switch]$NoLaunch
+    [switch]$Rebuild
 )
 
 $ErrorActionPreference = 'Stop'
+
 $exePath = Join-Path $PSScriptRoot "PiggyBar.exe"
+$parentDir = Split-Path $PSScriptRoot -Parent
 $ts = Get-Date -Format "yyyyMMdd_HHmmss"
-$backupDir = Join-Path $PSScriptRoot ("backups\Install_" + $ts)
+if ((Split-Path $parentDir -Leaf) -eq "tools") {
+    $repoRoot = Split-Path $parentDir -Parent
+    if ((Split-Path $repoRoot -Leaf) -eq "scripts") {
+        $repoRoot = Split-Path $repoRoot -Parent
+    }
+    $backupDir = Join-Path $repoRoot ("backups\PiggyBar_" + $ts)
+    $logDir = Join-Path $repoRoot "logs"
+} else {
+    $backupDir = Join-Path $PSScriptRoot ("backups\PiggyBar_" + $ts)
+    $logDir = Join-Path $PSScriptRoot "logs"
+}
+$logPath = Join-Path $logDir ("piggybar_install_" + $ts + ".log")
+
+if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+
+function Write-Log {
+    param([string]$Msg)
+    $line = "[{0}] {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Msg
+    Add-Content -Path $logPath -Value $line -Encoding ASCII
+    Write-Host $Msg
+}
 
 if ($Rebuild -or -not (Test-Path $exePath)) {
-    Write-Host "[*] Building PiggyBar.exe using built-in Windows .NET compiler..." -ForegroundColor Cyan
+    Write-Log "Building PiggyBar.exe..."
     & (Join-Path $PSScriptRoot "Build-PiggyBar.ps1")
 }
 
@@ -23,29 +44,38 @@ if (-not (Test-Path $exePath)) {
     throw "PiggyBar.exe not found at $exePath"
 }
 
-Write-Host "[*] Stopping any running PiggyBar instance..." -ForegroundColor Cyan
+# 1. Stop any running instance cleanly
+Write-Log "Stopping any existing PiggyBar instance..."
 & $exePath --quit 2>$null
 Start-Sleep -Milliseconds 350
 Get-Process -Name "PiggyBar" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 200
 
-New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
-& reg.exe export "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" (Join-Path $backupDir "HKCU_Run_backup.reg") /y | Out-Null
+# 2. Pre-change registry backup
+if (-not (Test-Path $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }
+$runBackup = Join-Path $backupDir "HKCU_Run_before_PiggyBar.reg"
+& reg.exe export "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" $runBackup /y | Out-Null
 if (Test-Path "HKCU:\Software\PiggyBar") {
-    & reg.exe export "HKCU\Software\PiggyBar" (Join-Path $backupDir "HKCU_PiggyBar_backup.reg") /y | Out-Null
+    $cfgBackup = Join-Path $backupDir "HKCU_PiggyBar_settings.reg"
+    & reg.exe export "HKCU\Software\PiggyBar" $cfgBackup /y | Out-Null
 }
-Write-Host ("[+] Registry backup saved to: " + $backupDir) -ForegroundColor Green
+Write-Log ("Registry backup saved to: " + $backupDir)
 
+# 3. Register HKCU Run autostart unless -NoAutostart
+$runRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 if (-not $NoAutostart) {
-    Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "PiggyBar" -Value ("`"" + $exePath + "`"") -Type String
-    Write-Host "[+] Registered HKCU autostart." -ForegroundColor Green
+    Set-ItemProperty -Path $runRegPath -Name "PiggyBar" -Value ("`"" + $exePath + "`"") -Type String
+    Write-Log "Autostart registered under HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PiggyBar"
 }
 
-if (-not $NoLaunch) {
-    Start-Process -FilePath $exePath -WorkingDirectory $PSScriptRoot
-    Start-Sleep -Milliseconds 1200
-    $proc = Get-Process -Name "PiggyBar" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($proc) {
-        Write-Host ("[+] PiggyBar is running (PID={0}, RAM={1} MB)." -f $proc.Id, [math]::Round($proc.WorkingSet64 / 1MB, 1)) -ForegroundColor Green
-    }
+# 4. Launch detached via explorer.exe so it runs on interactive desktop and outlives the shell
+Start-Process -FilePath "explorer.exe" -ArgumentList ("`"" + $exePath + "`"")
+
+Start-Sleep -Milliseconds 1800
+$proc = Get-Process -Name "PiggyBar" -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($proc) {
+    $memMB = [math]::Round($proc.WorkingSet64 / 1MB, 1)
+    Write-Log ("[+] PiggyBar running (PID={0}, RAM={1} MB)" -f $proc.Id, $memMB)
+} else {
+    throw "PiggyBar process did not start."
 }

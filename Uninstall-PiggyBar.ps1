@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Stops PiggyBar and removes its HKCU Run autostart entry (100% reversible).
+    Stops PiggyBar and removes its HKCU Run autostart entry (full rollback).
 #>
 [CmdletBinding()]
 param(
@@ -8,11 +8,21 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$exePath = Join-Path $PSScriptRoot "PiggyBar.exe"
-$ts = Get-Date -Format "yyyyMMdd_HHmmss"
-$backupDir = Join-Path $PSScriptRoot ("backups\Uninstall_" + $ts)
-New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 
+$exePath = Join-Path $PSScriptRoot "PiggyBar.exe"
+$parentDir = Split-Path $PSScriptRoot -Parent
+$ts = Get-Date -Format "yyyyMMdd_HHmmss"
+if ((Split-Path $parentDir -Leaf) -eq "tools") {
+    $repoRoot = Split-Path $parentDir -Parent
+    if ((Split-Path $repoRoot -Leaf) -eq "scripts") {
+        $repoRoot = Split-Path $repoRoot -Parent
+    }
+    $backupDir = Join-Path $repoRoot ("backups\PiggyBar_Uninstall_" + $ts)
+} else {
+    $backupDir = Join-Path $PSScriptRoot ("backups\PiggyBar_Uninstall_" + $ts)
+}
+
+if (-not (Test-Path $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }
 & reg.exe export "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" (Join-Path $backupDir "HKCU_Run_before_uninstall.reg") /y | Out-Null
 
 Write-Host "[-] Stopping PiggyBar..." -ForegroundColor Cyan
@@ -22,10 +32,10 @@ if (Test-Path $exePath) {
 }
 Get-Process -Name "PiggyBar" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
-$runPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-if ($null -ne (Get-ItemProperty -Path $runPath -Name "PiggyBar" -ErrorAction SilentlyContinue)) {
-    Remove-ItemProperty -Path $runPath -Name "PiggyBar" -Force
-    Write-Host "[+] Removed HKCU autostart entry." -ForegroundColor Green
+$runRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+if ($null -ne (Get-ItemProperty -Path $runRegPath -Name "PiggyBar" -ErrorAction SilentlyContinue)) {
+    Remove-ItemProperty -Path $runRegPath -Name "PiggyBar" -Force
+    Write-Host "[+] Removed HKCU\...\Run\PiggyBar autostart entry." -ForegroundColor Green
 }
 
 if ($RemoveSettings -and (Test-Path "HKCU:\Software\PiggyBar")) {
@@ -34,4 +44,4 @@ if ($RemoveSettings -and (Test-Path "HKCU:\Software\PiggyBar")) {
     Write-Host "[+] Removed HKCU\Software\PiggyBar settings." -ForegroundColor Green
 }
 
-Write-Host ("[+] Uninstall complete. Backup saved to: " + $backupDir) -ForegroundColor Green
+Write-Host ("[+] PiggyBar rollback complete. Backup: " + $backupDir) -ForegroundColor Green

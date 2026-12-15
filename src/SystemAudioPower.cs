@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.Globalization;
+using System.Management;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -33,6 +35,17 @@ namespace PiggyBar
 
         [DllImport("user32.dll")]
         private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, ref int pvParam, uint fWinIni);
+
+        [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
+        private static extern bool SystemParametersInfoSetInt(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+
+        private const uint SPI_GETMOUSESPEED = 0x0070;
+        private const uint SPI_SETMOUSESPEED = 0x0071;
+        private const uint SPIF_UPDATEINIFILE = 0x01;
+        private const uint SPIF_SENDCHANGE = 0x02;
 
         private const byte VK_LWIN = 0x5B;
         private const byte VK_SPACE = 0x20;
@@ -165,6 +178,27 @@ namespace PiggyBar
             SendWinCombo(VK_A);
         }
 
+        public static void OpenWindowsSettings(string uri)
+        {
+            LaunchShell(uri, null);
+        }
+
+        public static void LaunchShell(string fileName, string arguments)
+        {
+            if (string.IsNullOrEmpty(fileName)) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo(fileName);
+                    if (!string.IsNullOrEmpty(arguments)) psi.Arguments = arguments;
+                    psi.UseShellExecute = true;
+                    Process.Start(psi);
+                }
+                catch { }
+            });
+        }
+
         public static void OpenNotificationsCalendar()
         {
             SendWinCombo(VK_N);
@@ -229,7 +263,7 @@ namespace PiggyBar
 
         private static readonly Guid EndpointVolGuid = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
 
-        private static bool RunOnEndpoint(Action<IEndpointVol> work)
+        private static bool RunOnEndpoint(int dataFlow, int role, Action<IEndpointVol> work)
         {
             IAudioDevEnum enumerator = null;
             IAudioDev dev = null;
@@ -237,7 +271,7 @@ namespace PiggyBar
             try
             {
                 enumerator = (IAudioDevEnum)(new AudioEnumeratorCoClass());
-                if (enumerator.GetDefaultEndpoint(0, 1, out dev) != 0 || dev == null) return false;
+                if (enumerator.GetDefaultEndpoint(dataFlow, role, out dev) != 0 || dev == null) return false;
                 Guid iid = EndpointVolGuid;
                 object raw;
                 if (dev.OpenInterface(ref iid, 23, IntPtr.Zero, out raw) != 0 || raw == null) return false;
@@ -256,6 +290,11 @@ namespace PiggyBar
                 if (dev != null) try { Marshal.ReleaseComObject(dev); } catch { }
                 if (enumerator != null) try { Marshal.ReleaseComObject(enumerator); } catch { }
             }
+        }
+
+        private static bool RunOnEndpoint(Action<IEndpointVol> work)
+        {
+            return RunOnEndpoint(0, 1, work);
         }
 
         public static void ReadVolume(out bool available, out int percent, out bool muted)
@@ -301,6 +340,25 @@ namespace PiggyBar
             });
         }
 
+        public static void SetVolume(int percent)
+        {
+            int clamped = Math.Max(0, Math.Min(100, percent));
+            RunOnEndpoint(delegate(IEndpointVol v)
+            {
+                float next = clamped / 100f;
+                Guid ctx = Guid.Empty;
+                v.SetScalar(next, ref ctx);
+                if (clamped > 0)
+                {
+                    bool m;
+                    if (v.GetMuted(out m) == 0 && m)
+                    {
+                        v.SetMuted(false, ref ctx);
+                    }
+                }
+            });
+        }
+
         public static void ToggleMute()
         {
             RunOnEndpoint(delegate(IEndpointVol v)
@@ -310,6 +368,101 @@ namespace PiggyBar
                 Guid ctx = Guid.Empty;
                 v.SetMuted(!m, ref ctx);
             });
+        }
+
+        public static void ReadMicStatus(out bool available, out bool muted)
+        {
+            bool ok = false;
+            bool isMuted = false;
+            RunOnEndpoint(1, 0, delegate(IEndpointVol v)
+            {
+                bool m;
+                if (v.GetMuted(out m) == 0)
+                {
+                    isMuted = m;
+                    ok = true;
+                }
+            });
+            available = ok;
+            muted = isMuted;
+        }
+
+        public static void ToggleMicMute()
+        {
+            RunOnEndpoint(1, 0, delegate(IEndpointVol v)
+            {
+                bool m;
+                if (v.GetMuted(out m) != 0) return;
+                Guid ctx = Guid.Empty;
+                v.SetMuted(!m, ref ctx);
+            });
+        }
+
+        public static void ReadBrightness(out bool supported, out int percent)
+        {
+            supported = false;
+            percent = -1;
+            try
+            {
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness"))
+                using (ManagementObjectCollection col = s.Get())
+                {
+                    foreach (ManagementObject obj in col)
+                    {
+                        object val = obj["CurrentBrightness"];
+                        if (val != null)
+                        {
+                            percent = Math.Max(0, Math.Min(100, Convert.ToInt32(val)));
+                            supported = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static void SetBrightness(int percent)
+        {
+            byte target = (byte)Math.Max(0, Math.Min(100, percent));
+            try
+            {
+                using (ManagementObjectSearcher s = new ManagementObjectSearcher(@"root\wmi", "SELECT * FROM WmiMonitorBrightnessMethods"))
+                using (ManagementObjectCollection col = s.Get())
+                {
+                    foreach (ManagementObject obj in col)
+                    {
+                        obj.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, target });
+                        break;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static int ReadMouseSpeed()
+        {
+            int speed = 10;
+            try
+            {
+                int val = 0;
+                if (SystemParametersInfoW(SPI_GETMOUSESPEED, 0, ref val, 0) && val >= 1 && val <= 20)
+                {
+                    speed = val;
+                }
+            }
+            catch { }
+            return speed;
+        }
+
+        public static void SetMouseSpeed(int speed)
+        {
+            int clamped = Math.Max(1, Math.Min(20, speed));
+            try
+            {
+                SystemParametersInfoSetInt(SPI_SETMOUSESPEED, 0, new IntPtr(clamped), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+            }
+            catch { }
         }
     }
 }
