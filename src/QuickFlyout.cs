@@ -151,13 +151,32 @@ namespace PiggyBar
             }
 
             Rectangle wa = Screen.FromPoint(clickScreenPt).WorkingArea;
-            int x = clickScreenPt.X - targetW / 2;
-            int y = anchorBounds.IsEmpty
-                ? (wa.Bottom - targetH - Px(10))
-                : (anchorBounds.Top - targetH - Px(10));
+            int x;
+            int y;
+            if (anchorBounds.IsEmpty)
+            {
+                x = clickScreenPt.X - targetW / 2;
+                y = wa.Bottom - targetH - Px(10);
+            }
+            else if (anchorBounds.Height > anchorBounds.Width && anchorBounds.Right >= wa.Right - Px(48))
+            {
+                x = anchorBounds.Left - targetW - Px(10);
+                y = clickScreenPt.Y - targetH / 2;
+            }
+            else if (anchorBounds.Top < wa.Top + wa.Height / 3)
+            {
+                x = clickScreenPt.X - targetW / 2;
+                y = anchorBounds.Bottom + Px(10);
+            }
+            else
+            {
+                x = clickScreenPt.X - targetW / 2;
+                y = anchorBounds.Top - targetH - Px(10);
+            }
 
             if (x + targetW > wa.Right - Px(8)) x = wa.Right - targetW - Px(8);
             if (x < wa.Left + Px(8)) x = wa.Left + Px(8);
+            if (y + targetH > wa.Bottom - Px(8)) y = wa.Bottom - targetH - Px(8);
             if (y < wa.Top + Px(8)) y = wa.Top + Px(8);
 
             Location = new Point(x, y);

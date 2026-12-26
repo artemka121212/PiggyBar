@@ -189,12 +189,31 @@ namespace PiggyBar
                 ClientSize = new Size(targetW, targetH);
             }
 
-            int x = anchorBounds.IsEmpty
-                ? (wa.Right - targetW - Px(16))
-                : (anchorBounds.Left + (anchorBounds.Width - targetW) / 2);
-            int y = anchorBounds.IsEmpty
-                ? (wa.Bottom - targetH - Px(12))
-                : (anchorBounds.Top - targetH - Px(10));
+            int x;
+            int y;
+            if (anchorBounds.IsEmpty)
+            {
+                x = wa.Right - targetW - Px(16);
+                y = wa.Bottom - targetH - Px(12);
+            }
+            else if (anchorBounds.Height > anchorBounds.Width && anchorBounds.Right >= wa.Right - Px(48))
+            {
+                // Docked on Right side of screen -> open to the left
+                x = anchorBounds.Left - targetW - Px(10);
+                y = anchorBounds.Top + (anchorBounds.Height - targetH) / 2;
+            }
+            else if (anchorBounds.Top < wa.Top + wa.Height / 3)
+            {
+                // Docked at Top of screen -> open below
+                x = anchorBounds.Left + (anchorBounds.Width - targetW) / 2;
+                y = anchorBounds.Bottom + Px(10);
+            }
+            else
+            {
+                // Docked on or above bottom taskbar -> open above
+                x = anchorBounds.Left + (anchorBounds.Width - targetW) / 2;
+                y = anchorBounds.Top - targetH - Px(10);
+            }
 
             if (x + targetW > wa.Right - Px(8)) x = wa.Right - targetW - Px(8);
             if (x < wa.Left + Px(8)) x = wa.Left + Px(8);
@@ -817,39 +836,53 @@ namespace PiggyBar
             DrawText(g, T("ПОЛОСА PIGGYBAR (ГДЕ И КАК ОТОБРАЖАЕТСЯ)", "PIGGYBAR STRIP (POSITION & STYLE)"), secFont, pal.StudioAccent, new RectangleF(pad + Px(2), y, innerW, Px(15)), StringAlignment.Near, true);
             y += Px(17);
 
-            Rectangle inlineRc = new Rectangle(pad, y, halfW, Px(25));
-            Rectangle aboveRc = new Rectangle(pad + halfW + Px(6), y, halfW, Px(25));
-            DrawChip(g, inlineRc, (!_settings.AboveTaskbar ? "● " : "○ ") + T("Внутри панели", "On Taskbar"), "tb_inline", !_settings.AboveTaskbar, pal.StudioAccent, pillFont);
-            DrawChip(g, aboveRc, (_settings.AboveTaskbar ? "● " : "○ ") + T("Над панелью (2-й ряд)", "Above Taskbar"), "tb_above", _settings.AboveTaskbar, pal.StudioAccent, pillFont);
-            AddHit(inlineRc, "tb_inline", delegate
+            int posGap = Px(4);
+            int posW = (innerW - posGap * 3) / 4;
+            string[] posLabels = new string[]
             {
-                if (_settings.AboveTaskbar)
-                {
-                    _settings.AboveTaskbar = false;
-                    SaveAndNotify();
-                    ShowToast(T("Полоса встроена в панель задач", "Docked inside taskbar"));
-                }
-            });
-            AddHit(aboveRc, "tb_above", delegate
+                T("В панели", "Taskbar"),
+                T("2-й ряд", "Above"),
+                T("Сверху", "Top"),
+                T("Справа", "Right")
+            };
+            string[] posToasts = new string[]
             {
-                if (!_settings.AboveTaskbar)
+                T("Полоса встроена в панель задач", "Docked inside taskbar"),
+                T("Полоса вынесена над панелью!", "Floating above taskbar!"),
+                T("Полоса закреплена сверху экрана!", "Docked at top of screen!"),
+                T("Полоса закреплена справа экрана!", "Docked on right side of screen!")
+            };
+            for (int i = 0; i < 4; i++)
+            {
+                BarPosition targetPos = (BarPosition)i;
+                int pw = (i == 3) ? (innerW - (posW + posGap) * 3) : posW;
+                Rectangle pr = new Rectangle(pad + i * (posW + posGap), y, pw, Px(25));
+                bool isSel = (_settings.Position == targetPos);
+                DrawChip(g, pr, (isSel ? "● " : "○ ") + posLabels[i], "tb_pos_" + i, isSel, pal.StudioAccent, tinyFont);
+                int toastIdx = i;
+                AddHit(pr, "tb_pos_" + i, delegate
                 {
-                    _settings.AboveTaskbar = true;
-                    SaveAndNotify();
-                    ShowToast(T("Полоса вынесена над панелью!", "Floating above taskbar!"));
-                }
-            });
+                    if (_settings.Position != targetPos)
+                    {
+                        _settings.Position = targetPos;
+                        _settings.TaskbarOffset = 0;
+                        _settings.FloatStretch = 0;
+                        SaveAndNotify();
+                        ShowToast(posToasts[toastIdx]);
+                    }
+                });
+            }
 
             y += Px(29);
             Rectangle ftrayRc = new Rectangle(pad, y, halfW, Px(24));
             Rectangle pillRc = new Rectangle(pad + halfW + Px(6), y, halfW, Px(24));
-            bool trayActive = _settings.FullTrayMode && !_settings.AboveTaskbar;
+            bool trayActive = _settings.FullTrayMode && _settings.Position == BarPosition.Taskbar;
             DrawChip(g, ftrayRc, (trayActive ? "● " : "○ ") + T("Единый правый трей", "Unified Right Tray"), "tb_ftray", trayActive, pal.Vpn, pillFont);
             DrawChip(g, pillRc, (_settings.ShowPillBg ? "● " : "○ ") + T("Фон-подложка (Pill)", "Pill Background"), "tb_pill", _settings.ShowPillBg, pal.Vpn, pillFont);
             AddHit(ftrayRc, "tb_ftray", delegate
             {
                 _settings.FullTrayMode = !_settings.FullTrayMode;
-                if (_settings.FullTrayMode && _settings.AboveTaskbar) _settings.AboveTaskbar = false;
+                if (_settings.FullTrayMode && _settings.Position != BarPosition.Taskbar) _settings.Position = BarPosition.Taskbar;
                 SaveAndNotify();
                 ShowToast(_settings.FullTrayMode ? T("Единый трей включён", "Unified tray ON") : T("Единый трей выключен", "Unified tray OFF"));
             });
@@ -917,8 +950,10 @@ namespace PiggyBar
                 delegate { _settings.ModuleGap = Math.Max(4, _settings.ModuleGap - 2); SaveAndNotify(); },
                 delegate { _settings.ModuleGap = Math.Min(28, _settings.ModuleGap + 2); SaveAndNotify(); });
 
-            int minOff = (_settings.FullTrayMode || _settings.AboveTaskbar) ? 0 : -120;
-            int shownOff = (_settings.FullTrayMode || _settings.AboveTaskbar) ? Math.Max(0, _settings.TaskbarOffset) : _settings.TaskbarOffset;
+            bool freeAxis = (_settings.Position == BarPosition.Top || _settings.Position == BarPosition.Right);
+            int minOff = freeAxis ? -1200 : ((_settings.FullTrayMode || _settings.Position == BarPosition.AboveTaskbar) ? 0 : -120);
+            int maxOff = freeAxis ? 1200 : 800;
+            int shownOff = (!freeAxis && (_settings.FullTrayMode || _settings.Position == BarPosition.AboveTaskbar)) ? Math.Max(0, _settings.TaskbarOffset) : _settings.TaskbarOffset;
             DrawCompactStepper(g, pad + stepW1 + Px(6), y, stepW2, T("Сдвиг", "Shift"), shownOff.ToString(), "st_off", pal.StudioAccent, tinyFont,
                 delegate
                 {
@@ -927,7 +962,7 @@ namespace PiggyBar
                 },
                 delegate
                 {
-                    _settings.TaskbarOffset = Math.Min(800, shownOff + 20);
+                    _settings.TaskbarOffset = Math.Min(maxOff, shownOff + 20);
                     SaveAndNotify();
                 });
 
@@ -939,8 +974,10 @@ namespace PiggyBar
                 _settings.ModuleOrder = AppSettings.DefaultModuleOrder;
                 _settings.ModuleGap = 13;
                 _settings.TaskbarOffset = 0;
+                _settings.FloatStretch = 0;
+                _settings.BarScalePct = 100;
                 SaveAndNotify();
-                ShowToast(T("Порядок и отступы сброшены", "Layout reset to default"));
+                ShowToast(T("Порядок, размер и позиция сброшены", "Layout, size & position reset"));
             });
 
             // === SECTION B: WINDOWS 11 OS TASKBAR SETTINGS ===

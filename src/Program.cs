@@ -200,6 +200,14 @@ namespace PiggyBar
                 _widget.MiddleClicked += CycleStyle;
                 _widget.MenuDismissRequested += DismissMenu;
                 _widget.StandardRightClicked += HandleStandardRightClick;
+                _widget.FloatingGeometryChanged += delegate(int newOffset, int newStretch, int newScale, bool commitSave)
+                {
+                    _settings.TaskbarOffset = Math.Max(-1200, Math.Min(1200, newOffset));
+                    _settings.FloatStretch = Math.Max(0, Math.Min(2400, newStretch));
+                    _settings.BarScalePct = Math.Max(80, Math.Min(140, newScale));
+                    if (commitSave) _settings.Save();
+                    RenderFrame();
+                };
                 _widget.RightClicked += delegate(Point pt)
                 {
                     RefreshContextMenuChecks();
@@ -227,7 +235,7 @@ namespace PiggyBar
                 Load += delegate
                 {
                     Hide();
-                    _widget.Attach(_settings.AboveTaskbar);
+                    _widget.Attach(_settings.Position);
                     RenderFrame();
                     _animTimer.Start();
                     _guardTimer.Start();
@@ -243,7 +251,7 @@ namespace PiggyBar
             {
                 if (_wmTaskbarCreated != 0 && (uint)m.Msg == _wmTaskbarCreated)
                 {
-                    _widget.Attach(_settings.AboveTaskbar);
+                    _widget.Attach(_settings.Position);
                     RenderFrame();
                 }
                 else if (_wmOpenFlyout != 0 && (uint)m.Msg == _wmOpenFlyout)
@@ -557,7 +565,7 @@ namespace PiggyBar
             {
                 if (!_widget.IsAlive)
                 {
-                    _widget.Attach(_settings.AboveTaskbar);
+                    _widget.Attach(_settings.Position);
                 }
                 else
                 {
@@ -784,19 +792,77 @@ namespace PiggyBar
                 cm.Items.Add(pigMenu);
 
                 cm.Items.Add(new ToolStripSeparator());
-                ToolStripMenuItem aboveItem = new ToolStripMenuItem(ru ? "Над панелью задач (2-й ряд)" : "Float Above Taskbar (2nd Row)", null, delegate
+                ToolStripMenuItem posMenu = new ToolStripMenuItem(ru ? "Позиция на экране" : "Screen Position");
+                string[] posNames = new string[]
                 {
-                    _settings.AboveTaskbar = !_settings.AboveTaskbar;
+                    ru ? "Внутри панели задач" : "On Taskbar",
+                    ru ? "Над панелью задач (2-й ряд)" : "Above Taskbar (2nd Row)",
+                    ru ? "Сверху экрана" : "Top of Screen",
+                    ru ? "Справа экрана (вертикально)" : "Right Side of Screen (Vertical)"
+                };
+                for (int i = 0; i < 4; i++)
+                {
+                    BarPosition pVal = (BarPosition)i;
+                    ToolStripMenuItem it = new ToolStripMenuItem(posNames[i], null, delegate
+                    {
+                        if (_settings.Position != pVal)
+                        {
+                            _settings.Position = pVal;
+                            _settings.TaskbarOffset = 0;
+                            _settings.FloatStretch = 0;
+                            _settings.Save();
+                            RenderFrame();
+                        }
+                    });
+                    it.Tag = "pos_" + i;
+                    posMenu.DropDownItems.Add(it);
+                }
+                posMenu.DropDownItems.Add(new ToolStripSeparator());
+                ToolStripMenuItem fullStretchItem = new ToolStripMenuItem(ru ? "Растянуть на весь край" : "Stretch to Full Edge", null, delegate
+                {
+                    if (_settings.Position == BarPosition.Taskbar) _settings.Position = BarPosition.Top;
+                    _settings.FloatStretch = (_settings.FloatStretch >= 1600) ? 0 : 2000;
+                    _settings.TaskbarOffset = 0;
                     _settings.Save();
                     RenderFrame();
                 });
-                aboveItem.Tag = "opt_above";
-                cm.Items.Add(aboveItem);
+                fullStretchItem.Tag = "pos_fullstretch";
+                posMenu.DropDownItems.Add(fullStretchItem);
+
+                int[] scalePresets = new int[] { 85, 100, 120 };
+                string[] scaleLabels = new string[]
+                {
+                    ru ? "Размер: Компактный (85%)" : "Size: Compact (85%)",
+                    ru ? "Размер: Обычный (100%)" : "Size: Normal (100%)",
+                    ru ? "Размер: Крупный (120%)" : "Size: Large (120%)"
+                };
+                for (int i = 0; i < scalePresets.Length; i++)
+                {
+                    int pct = scalePresets[i];
+                    ToolStripMenuItem scIt = new ToolStripMenuItem(scaleLabels[i], null, delegate
+                    {
+                        _settings.BarScalePct = pct;
+                        _settings.Save();
+                        RenderFrame();
+                    });
+                    scIt.Tag = "scale_" + pct;
+                    posMenu.DropDownItems.Add(scIt);
+                }
+                posMenu.DropDownItems.Add(new ToolStripSeparator());
+                posMenu.DropDownItems.Add(ru ? "Сбросить позицию и размер" : "Reset Position && Size", null, delegate
+                {
+                    _settings.TaskbarOffset = 0;
+                    _settings.FloatStretch = 0;
+                    _settings.BarScalePct = 100;
+                    _settings.Save();
+                    RenderFrame();
+                });
+                cm.Items.Add(posMenu);
 
                 ToolStripMenuItem fullTrayItem = new ToolStripMenuItem(lp.MenuUnifiedTray, null, delegate
                 {
                     _settings.FullTrayMode = !_settings.FullTrayMode;
-                    if (_settings.FullTrayMode && _settings.AboveTaskbar) _settings.AboveTaskbar = false;
+                    if (_settings.FullTrayMode && _settings.Position != BarPosition.Taskbar) _settings.Position = BarPosition.Taskbar;
                     _settings.Save();
                     RenderFrame();
                 });
@@ -866,6 +932,17 @@ namespace PiggyBar
                             child.Checked = (tag == "pig_" + (int)_settings.Pig);
                         else if (tag.StartsWith("lang_"))
                             child.Checked = string.Equals(tag, "lang_" + _settings.Language, StringComparison.OrdinalIgnoreCase);
+                        else if (tag.StartsWith("pos_"))
+                        {
+                            if (tag == "pos_fullstretch")
+                                child.Checked = (_settings.Position != BarPosition.Taskbar && _settings.FloatStretch >= 1600);
+                            else
+                                child.Checked = (tag == "pos_" + (int)_settings.Position);
+                        }
+                        else if (tag.StartsWith("scale_"))
+                        {
+                            child.Checked = (tag == "scale_" + _settings.BarScalePct);
+                        }
                     }
                 }
             }

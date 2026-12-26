@@ -20,6 +20,14 @@ namespace PiggyBar
         Speedo = 10
     }
 
+    public enum BarPosition
+    {
+        Taskbar = 0,
+        AboveTaskbar = 1,
+        Top = 2,
+        Right = 3
+    }
+
     public enum WorkshopSkin
     {
         Toybox = 0,
@@ -73,13 +81,20 @@ namespace PiggyBar
         public bool ShowBattery = true;
         public bool ShowVolume = true;
         public bool FullTrayMode = true;
-        public bool AboveTaskbar = false;
+        public BarPosition Position = BarPosition.Taskbar;
+        public bool AboveTaskbar
+        {
+            get { return Position == BarPosition.AboveTaskbar; }
+            set { Position = value ? BarPosition.AboveTaskbar : BarPosition.Taskbar; }
+        }
         public bool ShowPillBg = false;
         public bool NewYearMode = true;
         public string Language = "en";
         public string ModuleOrder = DefaultModuleOrder;
         public int ModuleGap = 13;
         public int TaskbarOffset = 0;
+        public int FloatStretch = 0;
+        public int BarScalePct = 100;
         public int OinkCount = 0;
         public bool AutoCheckUpdates = true;
         public string SkippedVersion = "";
@@ -193,7 +208,15 @@ namespace PiggyBar
                         s.ShowBattery = ReadInt(k, "ShowBattery", 1) != 0;
                         s.ShowVolume = ReadInt(k, "ShowVolume", 1) != 0;
                         s.FullTrayMode = ReadInt(k, "FullTrayMode", 1) != 0;
-                        s.AboveTaskbar = ReadInt(k, "AboveTaskbar", 0) != 0;
+                        object posObj = k.GetValue("BarPosition");
+                        if (posObj != null)
+                        {
+                            s.Position = (BarPosition)Clamp(ReadInt(k, "BarPosition", 0), 0, 3);
+                        }
+                        else
+                        {
+                            s.Position = (ReadInt(k, "AboveTaskbar", 0) != 0) ? BarPosition.AboveTaskbar : BarPosition.Taskbar;
+                        }
                         s.ShowPillBg = ReadInt(k, "ShowPillBg", 0) != 0;
                         s.NewYearMode = ReadInt(k, "NewYearMode", 1) != 0;
                         object langObj = k.GetValue("Language");
@@ -207,7 +230,9 @@ namespace PiggyBar
                             s.ModuleOrder = ordObj.ToString();
                         }
                         s.ModuleGap = Clamp(ReadInt(k, "ModuleGap", 13), 4, 28);
-                        s.TaskbarOffset = Clamp(ReadInt(k, "TaskbarOffset", 0), -200, 800);
+                        s.TaskbarOffset = Clamp(ReadInt(k, "TaskbarOffset", 0), -1200, 1200);
+                        s.FloatStretch = Clamp(ReadInt(k, "FloatStretch", 0), 0, 2400);
+                        s.BarScalePct = Clamp(ReadInt(k, "BarScalePct", 100), 80, 140);
                         s.OinkCount = ReadInt(k, "OinkCount", 0);
                         s.AutoCheckUpdates = ReadInt(k, "AutoCheckUpdates", 1) != 0;
                         object skipObj = k.GetValue("SkippedVersion");
@@ -250,13 +275,16 @@ namespace PiggyBar
                         k.SetValue("ShowBattery", ShowBattery ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("ShowVolume", ShowVolume ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("FullTrayMode", FullTrayMode ? 1 : 0, RegistryValueKind.DWord);
-                        k.SetValue("AboveTaskbar", AboveTaskbar ? 1 : 0, RegistryValueKind.DWord);
+                        k.SetValue("BarPosition", (int)Position, RegistryValueKind.DWord);
+                        k.SetValue("AboveTaskbar", (Position == BarPosition.AboveTaskbar) ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("ShowPillBg", ShowPillBg ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("NewYearMode", NewYearMode ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("Language", Localization.NormalizeCode(Language), RegistryValueKind.String);
                         k.SetValue("ModuleOrder", string.Join(",", GetOrderedModules()), RegistryValueKind.String);
                         k.SetValue("ModuleGap", ModuleGap, RegistryValueKind.DWord);
                         k.SetValue("TaskbarOffset", TaskbarOffset, RegistryValueKind.DWord);
+                        k.SetValue("FloatStretch", FloatStretch, RegistryValueKind.DWord);
+                        k.SetValue("BarScalePct", BarScalePct, RegistryValueKind.DWord);
                         k.SetValue("OinkCount", OinkCount, RegistryValueKind.DWord);
                         k.SetValue("AutoCheckUpdates", AutoCheckUpdates ? 1 : 0, RegistryValueKind.DWord);
                         k.SetValue("SkippedVersion", SkippedVersion ?? "", RegistryValueKind.String);

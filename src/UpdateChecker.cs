@@ -29,7 +29,7 @@ namespace PiggyBar
 
     public static class UpdateChecker
     {
-        public const string CurrentVersion = "1.2.0";
+        public const string CurrentVersion = "1.3.0";
         public const string RepoSlug = "artemka121212/PiggyBar";
         public const string LatestApiUrl = "https://api.github.com/repos/artemka121212/PiggyBar/releases/latest";
         public const string ReleasesPageUrl = "https://github.com/artemka121212/PiggyBar/releases";

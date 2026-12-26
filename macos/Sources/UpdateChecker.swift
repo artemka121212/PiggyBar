@@ -11,7 +11,7 @@ struct MacReleaseInfo {
 }
 
 final class MacUpdateChecker {
-    static let currentVersion = "1.2.0"
+    static let currentVersion = "1.3.0"
     static let latestApiUrl = "https://api.github.com/repos/artemka121212/PiggyBar/releases/latest"
     static let releasesPageUrl = "https://github.com/artemka121212/PiggyBar/releases"
     private static let allowedRepoPrefix = "https://github.com/artemka121212/PiggyBar/"

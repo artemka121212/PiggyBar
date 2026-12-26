@@ -21,7 +21,7 @@
 
 ## Features
 
-- **Windows 11 & macOS:** Docks cleanly inside the Windows 11 taskbar, floats in **Above Taskbar (2nd Row)** mode, or runs natively in the **macOS Menu Bar**.
+- **Windows 11 & macOS:** Docks cleanly inside the Windows 11 taskbar, floats in **Above Taskbar (2nd Row)**, **Top of Screen**, or slim vertical **Right Side** sidebar modes (with direct drag-to-move, edge-drag stretch, and 80%–140% scale), or runs natively in the **macOS Menu Bar**.
 - **Quick Controls:** Right-click Volume, Battery, Devices, or Network for instant Audio/Mic mute, Display Brightness, Volume, and Mouse Speed sliders.
 - **Live Hardware Telemetry:** Native PC hardware & OS sensors first — real-time CPU, RAM, GPU, temperatures (`°C`), power, clocks, VRAM, fan, disk free space, network, ping, VPN country, and Bluetooth peripheral batteries (native Apple Silicon & Intel Mac temps, NVIDIA NVML, AMD ADL2, live Windows ACPI; optional enrichment from MSI Afterburner, HWiNFO64, Core Temp, AIDA64, or LibreHardwareMonitor).
 - **Auto-Update Prompt:** Gently checks GitHub Releases for new versions with a clean prompt to update, open the release page, or skip — plus manual check and toggle in the right-click menu.
@@ -53,7 +53,7 @@
 ### Windows 11
 
 **Download release:**
-1. Grab `PiggyBar-win64-v1.2.0.zip` from **[Releases](https://github.com/artemka121212/PiggyBar/releases)** and extract it.
+1. Grab `PiggyBar-win64-v1.3.0.zip` from **[Releases](https://github.com/artemka121212/PiggyBar/releases)** and extract it.
 2. Run **`Run-PiggyBar.cmd`** (portable) or **`Install-PiggyBar.cmd`** (with autostart & automatic registry backup).
 
 **Build from source (no SDK needed):**
@@ -83,7 +83,8 @@ chmod +x build_macos.sh install_macos.sh uninstall_macos.sh
 | **Left-click** metrics | Open / close **PiggyBar Studio** |
 | **Left-click** pet | Pet your companion (heart animation + local quip) |
 | **Right-click** Volume / Battery / Devices / Network | Open **Quick Controls** (Audio, Mic, Brightness, Mouse speed) |
-| **Right-click** metrics / pet | Quick menu (Styles, Themes, Pets, Above Taskbar, Quit) |
+| **Right-click** metrics / pet | Quick menu (Styles, Themes, Pets, Screen Position / Stretch / Size, Quit) |
+| **Drag body / edges** (Top, Right, Above) | Move along screen edge, stretch length from ends, or resize thickness (80%–140%) from inner edge |
 | **Middle-click** bar | Cycle through all 11 chart styles |
 | **Scroll** on Volume | Adjust volume (`±4%`) |
 | **Drag** module chip in Studio | Reorder modules live (click to toggle ON/OFF) |
