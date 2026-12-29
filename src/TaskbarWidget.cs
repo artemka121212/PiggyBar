@@ -221,6 +221,8 @@ namespace PiggyBar
         private Rectangle _netZone = Rectangle.Empty;
         private Rectangle _langZone = Rectangle.Empty;
         private Rectangle _clockZone = Rectangle.Empty;
+        private int _overflowSeenOpenTick = 0;
+        private bool _overflowWasOpenOnDown = false;
 
         private sealed class ZoneRect
         {
@@ -483,6 +485,10 @@ namespace PiggyBar
                 {
                     _hoverX = (short)(lParam.ToInt32() & 0xFFFF);
                     _hoverY = (short)((lParam.ToInt32() >> 16) & 0xFFFF);
+                    if (!_trayZone.IsEmpty && _trayZone.Contains(_hoverX, _hoverY))
+                    {
+                        _overflowSeenOpenTick = SystemAudioPower.IsTrayOverflowOpen() ? Environment.TickCount : 0;
+                    }
                     if (!_hover)
                     {
                         _hover = true;
@@ -575,6 +581,7 @@ namespace PiggyBar
                     _hover = false;
                     _hoverX = -1;
                     _hoverY = -1;
+                    _overflowSeenOpenTick = 0;
                     return IntPtr.Zero;
 
                 case WM_CAPTURECHANGED:
@@ -592,6 +599,12 @@ namespace PiggyBar
                 case WM_LBUTTONDOWN:
                 {
                     if (MenuDismissRequested != null) MenuDismissRequested();
+                    int downX = (short)(lParam.ToInt32() & 0xFFFF);
+                    int downY = (short)((lParam.ToInt32() >> 16) & 0xFFFF);
+                    bool onTrayDown = !_trayZone.IsEmpty && _trayZone.Contains(downX, downY);
+                    _overflowWasOpenOnDown = onTrayDown &&
+                        (SystemAudioPower.IsTrayOverflowOpen() ||
+                         (_overflowSeenOpenTick != 0 && unchecked(Environment.TickCount - _overflowSeenOpenTick) <= 350));
                     if (_attachedPopup)
                     {
                         int x = (short)(lParam.ToInt32() & 0xFFFF);
@@ -642,7 +655,13 @@ namespace PiggyBar
                     }
                     else if (!_trayZone.IsEmpty && _trayZone.Contains(x, y))
                     {
-                        if (TrayOverflowClicked != null) TrayOverflowClicked();
+                        bool wasOpen = _overflowWasOpenOnDown;
+                        _overflowWasOpenOnDown = false;
+                        _overflowSeenOpenTick = 0;
+                        if (!wasOpen || SystemAudioPower.IsTrayOverflowOpen())
+                        {
+                            if (TrayOverflowClicked != null) TrayOverflowClicked();
+                        }
                     }
                     else if (!_netZone.IsEmpty && _netZone.Contains(x, y))
                     {
@@ -708,6 +727,10 @@ namespace PiggyBar
                 }
 
                 case WM_MOUSEACTIVATE:
+                    if (SystemAudioPower.IsTrayOverflowOpen())
+                    {
+                        _overflowSeenOpenTick = Environment.TickCount;
+                    }
                     return new IntPtr(MA_NOACTIVATE);
             }
             return DefWindowProcW(hWnd, msg, wParam, lParam);
@@ -1144,8 +1167,8 @@ namespace PiggyBar
                             {
                                 int tx = mx;
                                 // 1. Hidden tray overflow chevron (^)
-                                _trayZone = new Rectangle(tx, 0, chevW, H);
-                                _standardRightZones.Add(new ZoneRect { Bounds = new Rectangle(tx - Px(2), 0, chevW + Px(4), H), Kind = "tray" });
+                                _trayZone = new Rectangle(tx - Px(3), 0, chevW + Px(6), H);
+                                _standardRightZones.Add(new ZoneRect { Bounds = new Rectangle(tx - Px(3), 0, chevW + Px(6), H), Kind = "tray" });
                                 bool chevHov = (_hover && _trayZone.Contains(_hoverX, _hoverY));
                                 int bh = Px(22);
                                 int by = (H - bh) / 2;

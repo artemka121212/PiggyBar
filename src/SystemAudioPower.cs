@@ -24,6 +24,9 @@ namespace PiggyBar
         [DllImport("kernel32.dll")]
         private static extern bool GetSystemPowerStatus(out PowerStatus status);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
 
@@ -36,6 +39,27 @@ namespace PiggyBar
         [DllImport("user32.dll")]
         private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindowW(string cls, string title);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, ref int pvParam, uint fWinIni);
 
@@ -46,6 +70,8 @@ namespace PiggyBar
         private const uint SPI_SETMOUSESPEED = 0x0071;
         private const uint SPIF_UPDATEINIFILE = 0x01;
         private const uint SPIF_SENDCHANGE = 0x02;
+        private const uint BM_CLICK = 0x00F5;
+        private const int DWMWA_CLOAKED = 14;
 
         private const byte VK_LWIN = 0x5B;
         private const byte VK_SPACE = 0x20;
@@ -54,6 +80,8 @@ namespace PiggyBar
         private const byte VK_B = 0x42;
         private const byte VK_N = 0x4E;
         private const uint KEYEVENTF_KEYUP = 0x0002;
+
+        private static int _trayOverflowBusy = 0;
 
         public static void ReadBattery(out bool present, out int percent, out bool charging, out int minutesLeft)
         {
@@ -209,22 +237,434 @@ namespace PiggyBar
             SendWinCombo(VK_SPACE);
         }
 
+        public static bool IsTrayOverflowOpen()
+        {
+            try
+            {
+                string[] classes = new string[] { "TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow" };
+                for (int i = 0; i < classes.Length; i++)
+                {
+                    IntPtr h = FindWindowW(classes[i], null);
+                    if (h != IntPtr.Zero && IsWindowVisible(h))
+                    {
+                        int cloaked = 0;
+                        bool uncloaked = true;
+                        try
+                        {
+                            if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0)
+                            {
+                                uncloaked = false;
+                            }
+                        }
+                        catch { }
+                        if (uncloaked) return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static void OpenTrayOverflow()
         {
+            if (Interlocked.CompareExchange(ref _trayOverflowBusy, 1, 0) != 0) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    keybd_event(VK_LWIN, 0, 0, UIntPtr.Zero);
-                    keybd_event(VK_B, 0, 0, UIntPtr.Zero);
-                    keybd_event(VK_B, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-                    keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-                    Thread.Sleep(80);
-                    keybd_event(VK_RETURN, 0, 0, UIntPtr.Zero);
-                    keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                    if (TryInvokeTrayChevronViaUia()) return;
+                    if (TryClickClassicTrayChevron()) return;
+                    TryOpenTrayOverflowViaKeyboard();
                 }
                 catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _trayOverflowBusy, 0);
+                }
             });
+        }
+
+        [ComImport, Guid("FF48DBA4-60EF-4201-AA87-54103EEF594E")]
+        private class CUIAutomationCoClass { }
+
+        [ComImport, Guid("352FFBA8-0973-437C-A61F-F64CAFD81DF9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUiaCondition { }
+
+        [ComImport, Guid("FB377FBE-8EA6-46D5-9C73-6499642D3059"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUiaInvokePattern
+        {
+            [PreserveSig] int Invoke();
+        }
+
+        [ComImport, Guid("14314595-B4BC-4055-95F2-58F2E42C9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUiaElementArray
+        {
+            [PreserveSig] int get_Length(out int length);
+            [PreserveSig] int GetElement(int index, out IUiaElement element);
+        }
+
+        [ComImport, Guid("4042C624-389C-4AFC-A630-9DF854A541FC"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUiaTreeWalker
+        {
+            [PreserveSig] int GetParentElement(IUiaElement element, out IUiaElement parent);
+            [PreserveSig] int GetFirstChildElement(IUiaElement element, out IUiaElement first);
+            [PreserveSig] int GetLastChildElement(IUiaElement element, out IUiaElement last);
+            [PreserveSig] int GetNextSiblingElement(IUiaElement element, out IUiaElement next);
+        }
+
+        [ComImport, Guid("D22108AA-8AC5-49A5-837B-37BBB3D7591E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUiaElement
+        {
+            [PreserveSig] int SetFocus();
+            [PreserveSig] int GetRuntimeId(out IntPtr runtimeId);
+            [PreserveSig] int FindFirst(int scope, IUiaCondition condition, out IUiaElement found);
+            [PreserveSig] int FindAll(int scope, IUiaCondition condition, out IUiaElementArray found);
+            [PreserveSig] int _S7(int scope, IUiaCondition c, IntPtr cr, out IUiaElement f);
+            [PreserveSig] int _S8(int scope, IUiaCondition c, IntPtr cr, out IUiaElementArray f);
+            [PreserveSig] int _S9(IntPtr cr, out IUiaElement u);
+            [PreserveSig] int _S10(int pid, out object val);
+            [PreserveSig] int _S11(int pid, int ign, out object val);
+            [PreserveSig] int _S12(int pid, out object val);
+            [PreserveSig] int _S13(int pid, int ign, out object val);
+            [PreserveSig] int _S14(int patId, ref Guid riid, out IntPtr obj);
+            [PreserveSig] int _S15(int patId, ref Guid riid, out IntPtr obj);
+            [PreserveSig] int GetCurrentPattern(int patternId, [MarshalAs(UnmanagedType.IUnknown)] out object patternObj);
+            [PreserveSig] int _S17(int patId, [MarshalAs(UnmanagedType.IUnknown)] out object patternObj);
+            [PreserveSig] int _S18(out IUiaElement parent);
+            [PreserveSig] int _S19(out IUiaElementArray children);
+            [PreserveSig] int _S20(out int pid);
+            [PreserveSig] int get_CurrentControlType(out int controlType);
+            [PreserveSig] int _S22([MarshalAs(UnmanagedType.BStr)] out string lct);
+            [PreserveSig] int get_CurrentName([MarshalAs(UnmanagedType.BStr)] out string name);
+            [PreserveSig] int _S24([MarshalAs(UnmanagedType.BStr)] out string acc);
+            [PreserveSig] int _S25([MarshalAs(UnmanagedType.BStr)] out string ak);
+            [PreserveSig] int _S26(out int focus);
+            [PreserveSig] int _S27(out int focusable);
+            [PreserveSig] int _S28(out int enabled);
+            [PreserveSig] int get_CurrentAutomationId([MarshalAs(UnmanagedType.BStr)] out string aid);
+            [PreserveSig] int get_CurrentClassName([MarshalAs(UnmanagedType.BStr)] out string cls);
+            [PreserveSig] int _S31([MarshalAs(UnmanagedType.BStr)] out string ht);
+            [PreserveSig] int _S32(out int cult);
+            [PreserveSig] int _S33(out int ctrl);
+            [PreserveSig] int _S34(out int cont);
+            [PreserveSig] int _S35(out int pwd);
+            [PreserveSig] int _S36(out IntPtr hwnd);
+            [PreserveSig] int _S37([MarshalAs(UnmanagedType.BStr)] out string it);
+            [PreserveSig] int _S38(out int off);
+            [PreserveSig] int _S39(out int ori);
+            [PreserveSig] int _S40([MarshalAs(UnmanagedType.BStr)] out string fw);
+            [PreserveSig] int _S41(out int req);
+            [PreserveSig] int _S42([MarshalAs(UnmanagedType.BStr)] out string st);
+            [PreserveSig] int get_CurrentBoundingRectangle(out RECT rect);
+        }
+
+        [ComImport, Guid("30CBE57D-D9D0-452A-AB13-7AC5AC4825EE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IUiaAutomation
+        {
+            [PreserveSig] int _S3(IUiaElement a, IUiaElement b, out int same);
+            [PreserveSig] int _S4(IntPtr a, IntPtr b, out int same);
+            [PreserveSig] int _S5(out IUiaElement root);
+            [PreserveSig] int ElementFromHandle(IntPtr hwnd, out IUiaElement element);
+            [PreserveSig] int _S7(long pt, out IUiaElement el);
+            [PreserveSig] int _S8(out IUiaElement el);
+            [PreserveSig] int _S9(IntPtr cr, out IUiaElement el);
+            [PreserveSig] int _S10(IntPtr h, IntPtr cr, out IUiaElement el);
+            [PreserveSig] int _S11(long pt, IntPtr cr, out IUiaElement el);
+            [PreserveSig] int _S12(IntPtr cr, out IUiaElement el);
+            [PreserveSig] int _S13(IUiaCondition c, out IUiaTreeWalker w);
+            [PreserveSig] int _S14(out IUiaTreeWalker w);
+            [PreserveSig] int _S15(out IUiaTreeWalker w);
+            [PreserveSig] int get_RawViewWalker(out IUiaTreeWalker walker);
+            [PreserveSig] int _S17(out IUiaCondition c);
+            [PreserveSig] int _S18(out IUiaCondition c);
+            [PreserveSig] int _S19(out IUiaCondition c);
+            [PreserveSig] int _S20(out IntPtr cr);
+            [PreserveSig] int CreateTrueCondition(out IUiaCondition cond);
+            [PreserveSig] int _S22(out IUiaCondition cond);
+            [PreserveSig] int CreatePropertyCondition(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value, out IUiaCondition cond);
+            [PreserveSig] int _S24(int pid, [MarshalAs(UnmanagedType.Struct)] object val, int flags, out IUiaCondition cond);
+            [PreserveSig] int CreateAndCondition(IUiaCondition c1, IUiaCondition c2, out IUiaCondition cond);
+        }
+
+        private static void SafeReleaseCom(object obj)
+        {
+            if (obj != null)
+            {
+                try { Marshal.ReleaseComObject(obj); } catch { }
+            }
+        }
+
+        private static bool IsChevronGlyph(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                int c = (int)text[i];
+                if (c == 0xE971 || c == 0xE972 || c == 0xE973 || c == 0xE974 ||
+                    c == 0xE70E || c == 0xE70D || c == 0xE010 || c == 0xE011 ||
+                    c == 0xF08D || c == 0xF08E)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsChevronName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            string[] tokens = new string[]
+            {
+                "hidden icons", "скрытые значки", "приховані значки", "схаваныя значкі",
+                "ausgeblendete", "icônes cachées", "iconos ocultos", "ícones ocultos",
+                "ukryte ikony", "隐藏的图标", "隱藏的圖示", "隠れている", "숨겨진 아이콘"
+            };
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                if (name.IndexOf(tokens[i], StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            return false;
+        }
+
+        private static bool ContainsChevronGlyph(IUiaTreeWalker walker, IUiaElement parent, int depth, ref int visited)
+        {
+            if (walker == null || parent == null || depth > 4 || visited >= 24) return false;
+            IUiaElement ch = null;
+            if (walker.GetFirstChildElement(parent, out ch) != 0 || ch == null) return false;
+            while (ch != null && visited < 24)
+            {
+                visited++;
+                bool hit = false;
+                try
+                {
+                    string cn;
+                    if (ch.get_CurrentName(out cn) == 0 && IsChevronGlyph(cn))
+                    {
+                        hit = true;
+                    }
+                    else if (depth < 4 && ContainsChevronGlyph(walker, ch, depth + 1, ref visited))
+                    {
+                        hit = true;
+                    }
+                }
+                catch { }
+
+                IUiaElement next = null;
+                if (!hit)
+                {
+                    try { walker.GetNextSiblingElement(ch, out next); } catch { next = null; }
+                }
+                SafeReleaseCom(ch);
+                ch = next;
+                if (hit)
+                {
+                    SafeReleaseCom(ch);
+                    return true;
+                }
+            }
+            SafeReleaseCom(ch);
+            return false;
+        }
+
+        private static int SafeGetWindowDpi(IntPtr hwnd)
+        {
+            try
+            {
+                uint d = GetDpiForWindow(hwnd);
+                if (d >= 96) return (int)d;
+            }
+            catch { }
+            return 96;
+        }
+
+        private static bool TryInvokeTrayChevronViaUia()
+        {
+            IntPtr tb = FindWindowW("Shell_TrayWnd", null);
+            if (tb == IntPtr.Zero) return false;
+
+            IUiaAutomation uia = null;
+            IUiaElement root = null;
+            IUiaCondition btnCond = null;
+            IUiaElementArray arr = null;
+            IUiaTreeWalker walker = null;
+            IUiaElement bestByGlyph = null;
+            IUiaElement bestByName = null;
+            IUiaElement bestByPos = null;
+            try
+            {
+                uia = (IUiaAutomation)(new CUIAutomationCoClass());
+                if (uia.ElementFromHandle(tb, out root) != 0 || root == null) return false;
+                if (uia.CreatePropertyCondition(30003, 50000, out btnCond) != 0 || btnCond == null) return false;
+                if (root.FindAll(4, btnCond, out arr) != 0 || arr == null) return false;
+                uia.get_RawViewWalker(out walker);
+
+                int len = 0;
+                arr.get_Length(out len);
+
+                int dpi = SafeGetWindowDpi(tb);
+                int maxChevronW = Math.Max(56, (int)Math.Round(52.0 * dpi / 96.0));
+                int edgeTol = Math.Max(24, (int)Math.Round(24.0 * dpi / 96.0));
+
+                RECT trayRect = new RECT();
+                IntPtr trayNotify = FindWindowExW(tb, IntPtr.Zero, "TrayNotifyWnd", null);
+                bool hasTrayRect = (trayNotify != IntPtr.Zero && GetWindowRect(trayNotify, out trayRect));
+                int bestPosDelta = int.MaxValue;
+
+                for (int i = 0; i < len; i++)
+                {
+                    IUiaElement el = null;
+                    if (arr.GetElement(i, out el) != 0 || el == null) continue;
+                    bool keep = false;
+                    try
+                    {
+                        string aid = null;
+                        string cls = null;
+                        string name = null;
+                        el.get_CurrentAutomationId(out aid);
+                        el.get_CurrentClassName(out cls);
+                        el.get_CurrentName(out name);
+
+                        bool isClassicChevron = string.Equals(aid, "1502", StringComparison.OrdinalIgnoreCase);
+                        bool isSysTray = string.Equals(aid, "SystemTrayIcon", StringComparison.OrdinalIgnoreCase);
+                        if (!isSysTray && !isClassicChevron) continue;
+
+                        if (isClassicChevron)
+                        {
+                            if (bestByGlyph == null)
+                            {
+                                bestByGlyph = el;
+                                keep = true;
+                            }
+                            continue;
+                        }
+
+                        int visited = 0;
+                        if (bestByGlyph == null && (IsChevronGlyph(name) || ContainsChevronGlyph(walker, el, 0, ref visited)))
+                        {
+                            bestByGlyph = el;
+                            keep = true;
+                            continue;
+                        }
+
+                        if (bestByName == null && IsChevronName(name))
+                        {
+                            bestByName = el;
+                            keep = true;
+                            continue;
+                        }
+
+                        if (string.Equals(cls, "SystemTray.NormalButton", StringComparison.OrdinalIgnoreCase))
+                        {
+                            RECT rc;
+                            if (el.get_CurrentBoundingRectangle(out rc) == 0)
+                            {
+                                int w = rc.Right - rc.Left;
+                                if (w > 0 && w <= maxChevronW)
+                                {
+                                    int delta = hasTrayRect
+                                        ? Math.Min(Math.Abs(rc.Left - trayRect.Left), Math.Abs(rc.Right - trayRect.Right))
+                                        : rc.Left;
+                                    if ((!hasTrayRect || delta <= edgeTol) && delta < bestPosDelta)
+                                    {
+                                        SafeReleaseCom(bestByPos);
+                                        bestByPos = el;
+                                        bestPosDelta = delta;
+                                        keep = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (!keep) SafeReleaseCom(el);
+                    }
+                }
+
+                IUiaElement target = bestByGlyph ?? bestByName ?? bestByPos;
+                if (target == null) return false;
+
+                object patObj;
+                if (target.GetCurrentPattern(10000, out patObj) == 0 && patObj != null)
+                {
+                    try
+                    {
+                        IUiaInvokePattern inv = patObj as IUiaInvokePattern;
+                        if (inv != null && inv.Invoke() == 0)
+                        {
+                            return true;
+                        }
+                    }
+                    finally
+                    {
+                        SafeReleaseCom(patObj);
+                    }
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (bestByPos != null && !object.ReferenceEquals(bestByPos, bestByGlyph) && !object.ReferenceEquals(bestByPos, bestByName))
+                    SafeReleaseCom(bestByPos);
+                if (bestByName != null && !object.ReferenceEquals(bestByName, bestByGlyph))
+                    SafeReleaseCom(bestByName);
+                SafeReleaseCom(bestByGlyph);
+                SafeReleaseCom(walker);
+                SafeReleaseCom(arr);
+                SafeReleaseCom(btnCond);
+                SafeReleaseCom(root);
+                SafeReleaseCom(uia);
+            }
+        }
+
+        private static bool TryClickClassicTrayChevron()
+        {
+            try
+            {
+                IntPtr tb = FindWindowW("Shell_TrayWnd", null);
+                if (tb == IntPtr.Zero) return false;
+                IntPtr tray = FindWindowExW(tb, IntPtr.Zero, "TrayNotifyWnd", null);
+                if (tray == IntPtr.Zero) return false;
+                IntPtr btn = FindWindowExW(tray, IntPtr.Zero, "Button", null);
+                if (btn == IntPtr.Zero) return false;
+                return PostMessageW(btn, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void TryOpenTrayOverflowViaKeyboard()
+        {
+            try
+            {
+                IntPtr tb = FindWindowW("Shell_TrayWnd", null);
+                keybd_event(VK_LWIN, 0, 0, UIntPtr.Zero);
+                keybd_event(VK_B, 0, 0, UIntPtr.Zero);
+                keybd_event(VK_B, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+
+                bool trayFocused = false;
+                for (int i = 0; i < 10; i++)
+                {
+                    Thread.Sleep(25);
+                    if (tb != IntPtr.Zero && GetForegroundWindow() == tb)
+                    {
+                        trayFocused = true;
+                        if (i >= 3) break;
+                    }
+                }
+                if (!trayFocused) return;
+
+                keybd_event(VK_RETURN, 0, 0, UIntPtr.Zero);
+                keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            }
+            catch { }
         }
 
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
